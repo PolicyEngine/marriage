@@ -14,7 +14,10 @@ const UK_URL = "https://www.policyengine.org/uk/marriage";
 const directVisit = [
   { type: "header", key: "x-forwarded-host", value: "marriage-zeta-beryl\\.vercel\\.app" },
 ];
-const ukDirectVisit = [...directVisit, { type: "query", key: "country", value: "uk" }];
+const ukDirectVisit = [
+  ...directVisit,
+  { type: "query", key: "country", value: "[uU][kK]" },
+];
 
 const nextConfig = {
   ...(basePath ? { basePath } : {}),
