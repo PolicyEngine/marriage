@@ -1,9 +1,10 @@
-"""The UK adapter's own Public API credential.
+"""The UK adapter's own credential for API v1's service.
 
-The UK adapter posts to the Public API's /uk/calculate. With the five
+The UK adapter submits households to /v2/household-calculations on API v1's
+service and reads each calculation until it finishes. With the five
 POLICYENGINE_API_* settings present, as the Modal secret provides them, every
 request carries this backend's Auth0 client-credentials token. These tests
-replace Auth0, the Public API and Modal's shared Dict with in-process fakes.
+replace Auth0, API v1's service and Modal's shared Dict with in-process fakes.
 """
 
 import http.client
@@ -27,6 +28,7 @@ from backend.simulation import CalculationError
 from backend.uk import calculate_uk_household
 
 CLIENT_SECRET = "client-secret-that-must-stay-private"
+CALCULATION_ID = "5c1e9d2a-7b3f-4e8a-9c0d-1f2e3a4b5c6d"
 TOKEN_ENDPOINT_HOST = "policyengine-api.uk.auth0.com"
 AUDIENCE = "https://api.policyengine.org/"
 CONFIGURED_API_URL = "https://public-api.example.test"
@@ -125,17 +127,22 @@ class FakeAuth0:
 
 
 class FakePublicApi:
-    """Stands in for httpx.post, which the UK adapter uses for the Public API."""
+    """Stands in for httpx.post and httpx.get, which the UK adapter uses.
+
+    A post to /v2/household-calculations is a submission, answered 202 with a
+    calculation ID, and a get reads that calculation as succeeded. A post
+    anywhere else, as to www.policyengine.org's household calculation route
+    without settings, is answered as /calculate answers. ``calls`` lists the
+    posts.
+    """
 
     def __init__(self):
         self.calls = []
+        self.reads = []
         self.status_code = 200
 
     def post(self, url, **kwargs):
         self.calls.append({"url": url, **kwargs})
-        result = deepcopy(kwargs["json"]["household"])
-        result["households"]["home"]["household_net_income"]["2026"] = 40000
-        result["benunits"]["family"]["universal_credit"]["2026"] = 0
         if self.status_code == 401:
             return httpx.Response(
                 401,
@@ -143,10 +150,55 @@ class FakePublicApi:
                 headers={"WWW-Authenticate": "Bearer"},
                 request=httpx.Request("POST", url),
             )
+        if url.endswith("/v2/household-calculations"):
+            return httpx.Response(
+                202,
+                json={
+                    "status": "ok",
+                    "message": None,
+                    "result": {
+                        "item": {"calculation_id": CALCULATION_ID, "status": "pending"}
+                    },
+                },
+                request=httpx.Request("POST", url),
+            )
+        result = deepcopy(kwargs["json"]["household"])
+        result["households"]["home"]["household_net_income"]["2026"] = 40000
+        result["benunits"]["family"]["universal_credit"]["2026"] = 0
         return httpx.Response(
             self.status_code,
             json={"status": "ok", "message": None, "result": result},
             request=httpx.Request("POST", url),
+        )
+
+    def get(self, url, **kwargs):
+        self.reads.append({"url": url, **kwargs})
+        submitted_household = self.calls[-1]["json"]["household"]
+        year = str(self.calls[-1]["json"]["year"])
+        result = {
+            plural: {
+                record_name: {
+                    variable_name: value
+                    if variable_name == "members"
+                    else {year: value}
+                    for variable_name, value in record.items()
+                }
+                for record_name, record in records.items()
+            }
+            for plural, records in submitted_household.items()
+        }
+        result["households"]["home"]["household_net_income"][year] = 40000
+        result["benunits"]["family"]["universal_credit"][year] = 0
+        item = {
+            "calculation_id": CALCULATION_ID,
+            "status": "succeeded",
+            "result": {"household": result, "warnings": []},
+            "error": None,
+        }
+        return httpx.Response(
+            200,
+            json={"status": "ok", "message": None, "result": {"item": item}},
+            request=httpx.Request("GET", url),
         )
 
 
@@ -171,6 +223,9 @@ def auth0(monkeypatch, clock):
 def public_api(monkeypatch):
     fake_public_api = FakePublicApi()
     monkeypatch.setattr(httpx, "post", fake_public_api.post)
+    monkeypatch.setattr(httpx, "get", fake_public_api.get)
+    # The adapter waits two seconds before each read of a calculation.
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     return fake_public_api
 
 
@@ -223,10 +278,15 @@ def test_uk_calculation_sends_this_backends_token(
         }
     ]
     [public_api_call] = public_api.calls
-    assert public_api_call["url"] == f"{CONFIGURED_API_URL}/uk/calculate"
+    assert public_api_call["url"] == f"{CONFIGURED_API_URL}/v2/household-calculations"
     assert authorization(public_api_call) == "Bearer token-1"
     assert public_api_call["follow_redirects"] is False
     assert public_api_call["timeout"] == pytest.approx(110, abs=1)
+    [read] = public_api.reads
+    assert read["url"] == (
+        f"{CONFIGURED_API_URL}/v2/household-calculations/{CALCULATION_ID}"
+    )
+    assert authorization(read) == "Bearer token-1"
 
 
 def test_one_token_serves_many_calculations(credential_settings, auth0, public_api):
@@ -433,8 +493,11 @@ def test_without_settings_the_request_carries_no_credential(auth0, public_api):
 
     assert auth0.token_requests == []
     [public_api_call] = public_api.calls
-    assert public_api_call["url"] == "https://api.policyengine.org/uk/calculate"
+    assert public_api_call["url"] == (
+        "https://www.policyengine.org/api/household/calculate"
+    )
     assert authorization(public_api_call) is None
+    assert public_api.reads == []
 
 
 def test_partial_settings_are_refused_before_any_request(
