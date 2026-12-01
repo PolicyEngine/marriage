@@ -14,12 +14,16 @@ image = (
     .add_local_file(backend_dir / "accounting.py", "/root/backend/accounting.py")
     .add_local_file(backend_dir / "web.py", "/root/backend/web.py")
     .add_local_file(backend_dir / "uk.py", "/root/backend/uk.py")
+    .add_local_file(
+        backend_dir / "household_calculation_client.py",
+        "/root/backend/household_calculation_client.py",
+    )
     .add_local_file(backend_dir / "public_api.py", "/root/backend/public_api.py")
     .add_local_file(
         backend_dir / "public_api_token.py", "/root/backend/public_api_token.py"
     )
 )
-# The Public API address and this backend's Auth0 client (backend/public_api.py).
+# API v1's service address and this backend's Auth0 client (backend/public_api.py).
 # Deploying fails if the secret or any of these keys is missing.
 public_api_secret = modal.Secret.from_name(
     "marriage-household-api-policyengine-api",

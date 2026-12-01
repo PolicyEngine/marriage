@@ -39,9 +39,7 @@ CALCULATED_UNIVERSAL_CREDIT = 1200
 def uk_household(axis_points=None):
     """A UK household as the page sends it: every value keyed by the year."""
     household = {
-        "people": {
-            "you": {"age": {"2026": 35}, "employment_income": {"2026": 30000}}
-        },
+        "people": {"you": {"age": {"2026": 35}, "employment_income": {"2026": 30000}}},
         "benunits": {
             "family": {"members": ["you"], "universal_credit": {"2026": None}}
         },
@@ -78,9 +76,7 @@ def submitted_household(household):
             continue
         plain_household[plural] = {
             record_name: {
-                variable_name: (
-                    value if variable_name == "members" else value["2026"]
-                )
+                variable_name: (value if variable_name == "members" else value["2026"])
                 for variable_name, value in record.items()
             }
             for record_name, record in records.items()
@@ -361,9 +357,7 @@ def test_calculation_that_does_not_finish_stops_110_seconds_after_the_start(
     assert len(api_v2.submissions) == 1
     assert api_v2.reads[-1]["at"] == pytest.approx(STARTING_MONOTONIC_SECONDS + 110)
     assert clock.monotonic_seconds == pytest.approx(STARTING_MONOTONIC_SECONDS + 110)
-    assert all(
-        read["timeout"] <= 110 for read in api_v2.reads
-    )
+    assert all(read["timeout"] <= 110 for read in api_v2.reads)
     assert CALCULATION_ID in caplog.text
 
 

@@ -1,0 +1,351 @@
+"""Submit-and-poll client for API v2's /v2/household-calculations.
+
+API v1's service (the address in POLICYENGINE_API_URL) serves API v2's /v2/
+routes. ``calculate_household`` submits a household given in the request with
+``POST /v2/household-calculations``, which answers 202 with the calculation's
+ID, then reads ``GET /v2/household-calculations/{id}`` every two seconds until
+the calculation succeeds or fails, or the deadline passes. API v2 stores no
+household or policy for it, only the calculation's job, which a later deploy of
+the simulation service deletes; so a finished calculation is read once, here,
+and never again.
+
+When a request is sent again follows policyengine-app-v2's TypeScript helper
+(``packages/public-api-forwarding``):
+
+- A submission is sent again only when no calculation can exist: the
+  connection failed before the request was sent, or API v2 answered 503 with
+  its own error body (``{"status": "error", "message": ...}``), which it gives
+  only before the simulation service creates a job. A 502, a load balancer's
+  503, a timeout while waiting for the answer, or a connection that broke
+  after the request was sent is not retried, since the calculation may exist
+  and a second submission would start a second one.
+- A read is retried after 429, 502, 503 or 504, or a failed connection, until
+  the deadline. After a 429 or 503 it waits for Retry-After when that is
+  longer than the two seconds between reads.
+
+Every error raised after the submission was accepted names the calculation's
+ID, so its job can be found in API v1's logs and database.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+
+SUBMISSION_PATH = "/v2/household-calculations"
+POLL_INTERVAL_SECONDS = 2.0
+# No request is given less time than this, even at the deadline.
+MINIMUM_REQUEST_TIMEOUT_SECONDS = 1.0
+RETRIED_READ_STATUSES = frozenset({429, 502, 503, 504})
+RETRY_AFTER_STATUSES = frozenset({429, 503})
+UNFINISHED_STATUSES = frozenset({"pending", "running"})
+FINISHED_STATUSES = frozenset({"succeeded", "failed"})
+# A calculation ID is a UUID; this also keeps it one segment of the read's path.
+CALCULATION_ID_PATTERN = re.compile(r"[0-9A-Fa-f-]{1,64}")
+
+
+class HouseholdCalculationError(Exception):
+    """A calculation that gave no result; ``calculation_id`` once API v2 gave one."""
+
+    def __init__(self, message: str, calculation_id: str | None = None) -> None:
+        super().__init__(message)
+        self.calculation_id = calculation_id
+
+
+class HouseholdCalculationUnavailable(HouseholdCalculationError):
+    """API v2 could not be reached, or its answer could not be read."""
+
+
+class HouseholdCalculationRefused(HouseholdCalculationError):
+    """API v2 answered an error status that is not retried.
+
+    ``status_code`` is the HTTP status and ``api_message`` API v2's own
+    ``message``, when the answer had one.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int,
+        api_message: str | None,
+        calculation_id: str | None = None,
+    ) -> None:
+        super().__init__(message, calculation_id)
+        self.status_code = status_code
+        self.api_message = api_message
+
+
+class HouseholdCalculationFailed(HouseholdCalculationError):
+    """The calculation ran and failed: ``code`` (null when the household
+    function raised or was cancelled) and ``api_message`` are API v2's."""
+
+    def __init__(
+        self,
+        message: str,
+        calculation_id: str,
+        code: str | None,
+        api_message: str | None,
+    ) -> None:
+        super().__init__(message, calculation_id)
+        self.code = code
+        self.api_message = api_message
+
+
+class HouseholdCalculationTimedOut(HouseholdCalculationError):
+    """The deadline passed before the calculation finished.
+
+    ``last_status`` is the status last read, or None when no submission was
+    accepted.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        calculation_id: str | None,
+        last_status: str | None,
+    ) -> None:
+        super().__init__(message, calculation_id)
+        self.last_status = last_status
+
+
+def calculate_household(
+    api_url: str,
+    headers: Mapping[str, str],
+    request_body: Mapping[str, Any],
+    deadline: float,
+) -> dict[str, Any]:
+    """Submit a household calculation and read it until it finishes.
+
+    ``api_url`` is API v1's service address without a trailing slash,
+    ``headers`` go with every request (this backend's credential),
+    ``request_body`` is the submission's body and ``deadline`` the
+    ``time.monotonic()`` value by which the calculation must have finished.
+    Returns the succeeded calculation's ``result.item``, whose
+    ``result.household`` holds the calculated household.
+
+    Raises a HouseholdCalculationError subclass for every other outcome.
+    """
+    submission_url = f"{api_url}{SUBMISSION_PATH}"
+    calculation_id, calculation_status = _submit(
+        submission_url, headers, request_body, deadline
+    )
+    return _read_until_finished(
+        f"{submission_url}/{calculation_id}",
+        headers,
+        calculation_id,
+        calculation_status,
+        deadline,
+    )
+
+
+def _request_timeout(deadline: float) -> float:
+    return max(deadline - time.monotonic(), MINIMUM_REQUEST_TIMEOUT_SECONDS)
+
+
+def _json_body(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        # Not JSON, such as a load balancer's error page; the status still tells.
+        return None
+
+
+def _api_message(body: Any) -> str | None:
+    if isinstance(body, dict) and isinstance(body.get("message"), str):
+        return body["message"]
+    return None
+
+
+def _is_api_v2_error_body(body: Any) -> bool:
+    return (
+        isinstance(body, dict)
+        and body.get("status") == "error"
+        and isinstance(body.get("message"), str)
+    )
+
+
+def _result_item(body: Any) -> dict[str, Any] | None:
+    result = body.get("result") if isinstance(body, dict) else None
+    item = result.get("item") if isinstance(result, dict) else None
+    return item if isinstance(item, dict) else None
+
+
+def _retry_wait_seconds(response: httpx.Response) -> float:
+    """Retry-After for a 429 or 503, but never less than one interval."""
+    if response.status_code not in RETRY_AFTER_STATUSES:
+        return POLL_INTERVAL_SECONDS
+    try:
+        retry_after_seconds = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        return POLL_INTERVAL_SECONDS
+    if not math.isfinite(retry_after_seconds):
+        return POLL_INTERVAL_SECONDS
+    return max(retry_after_seconds, POLL_INTERVAL_SECONDS)
+
+
+def _wait_to_submit_again(wait_seconds: float, deadline: float) -> bool:
+    """Wait, and True; or False without waiting when the wait would reach the
+    deadline, since a calculation submitted then could not be read."""
+    if time.monotonic() + wait_seconds >= deadline:
+        return False
+    time.sleep(wait_seconds)
+    return True
+
+
+def _submit(
+    submission_url: str,
+    headers: Mapping[str, str],
+    request_body: Mapping[str, Any],
+    deadline: float,
+) -> tuple[str, str]:
+    while True:
+        if time.monotonic() >= deadline:
+            raise HouseholdCalculationTimedOut(
+                "The household calculation could not be submitted in time.",
+                None,
+                None,
+            )
+        try:
+            response = httpx.post(
+                submission_url,
+                json=request_body,
+                headers=dict(headers),
+                timeout=_request_timeout(deadline),
+                follow_redirects=False,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            # Nothing was sent, so no calculation exists.
+            if not _wait_to_submit_again(POLL_INTERVAL_SECONDS, deadline):
+                raise HouseholdCalculationUnavailable(
+                    f"API v2 could not be reached: {error.__class__.__name__}."
+                ) from error
+            continue
+        except httpx.HTTPError as error:
+            raise HouseholdCalculationUnavailable(
+                "API v2's answer to the household calculation submission was "
+                f"lost ({error.__class__.__name__}); the calculation may exist."
+            ) from error
+        body = _json_body(response)
+        if response.is_success:
+            return _accepted_calculation(body)
+        if (
+            response.status_code == 503
+            and _is_api_v2_error_body(body)
+            and _wait_to_submit_again(_retry_wait_seconds(response), deadline)
+        ):
+            continue
+        raise HouseholdCalculationRefused(
+            "API v2 refused the household calculation with HTTP "
+            f"{response.status_code}.",
+            response.status_code,
+            _api_message(body),
+        )
+
+
+def _accepted_calculation(body: Any) -> tuple[str, str]:
+    item = _result_item(body)
+    calculation_id = item.get("calculation_id") if item else None
+    calculation_status = item.get("status") if item else None
+    if (
+        not isinstance(calculation_id, str)
+        or CALCULATION_ID_PATTERN.fullmatch(calculation_id) is None
+        or calculation_status not in UNFINISHED_STATUSES | FINISHED_STATUSES
+    ):
+        raise HouseholdCalculationUnavailable(
+            "API v2 accepted the household calculation, but its answer names "
+            "no readable calculation."
+        )
+    return calculation_id, calculation_status
+
+
+def _read_until_finished(
+    read_url: str,
+    headers: Mapping[str, str],
+    calculation_id: str,
+    calculation_status: str,
+    deadline: float,
+) -> dict[str, Any]:
+    # A calculation the submission's answer says has finished is read at once,
+    # for its result or error. Otherwise: wait, read, then stop if the
+    # deadline has come, so that the last read happens at the deadline.
+    next_wait_seconds = (
+        0.0 if calculation_status in FINISHED_STATUSES else POLL_INTERVAL_SECONDS
+    )
+    last_status = calculation_status
+    while True:
+        wait_seconds = min(next_wait_seconds, max(deadline - time.monotonic(), 0.0))
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+        next_wait_seconds = POLL_INTERVAL_SECONDS
+        try:
+            response = httpx.get(
+                read_url,
+                headers=dict(headers),
+                timeout=_request_timeout(deadline),
+                follow_redirects=False,
+            )
+        except httpx.TransportError as error:
+            if time.monotonic() >= deadline:
+                raise _timed_out(calculation_id, last_status) from error
+            continue
+        if response.status_code in RETRIED_READ_STATUSES:
+            if time.monotonic() >= deadline:
+                raise _timed_out(calculation_id, last_status)
+            next_wait_seconds = _retry_wait_seconds(response)
+            continue
+        body = _json_body(response)
+        if not response.is_success:
+            raise HouseholdCalculationRefused(
+                f"API v2 answered HTTP {response.status_code} to a read of "
+                f"household calculation {calculation_id}.",
+                response.status_code,
+                _api_message(body),
+                calculation_id,
+            )
+        item = _result_item(body)
+        last_status = item.get("status") if item else None
+        if last_status == "succeeded":
+            result = item.get("result")
+            if not isinstance(result, dict) or not isinstance(
+                result.get("household"), dict
+            ):
+                raise HouseholdCalculationUnavailable(
+                    f"Household calculation {calculation_id} succeeded, but its "
+                    "result could not be read.",
+                    calculation_id,
+                )
+            return item
+        if last_status == "failed":
+            error = item.get("error")
+            error = error if isinstance(error, dict) else {}
+            code = error.get("code")
+            raise HouseholdCalculationFailed(
+                f"Household calculation {calculation_id} failed.",
+                calculation_id,
+                code if isinstance(code, str) else None,
+                _api_message(error),
+            )
+        if last_status not in UNFINISHED_STATUSES:
+            raise HouseholdCalculationUnavailable(
+                f"A read of household calculation {calculation_id} gave no "
+                "readable status.",
+                calculation_id,
+            )
+        if time.monotonic() >= deadline:
+            raise _timed_out(calculation_id, last_status)
+
+
+def _timed_out(
+    calculation_id: str, last_status: str | None
+) -> HouseholdCalculationTimedOut:
+    return HouseholdCalculationTimedOut(
+        f"Household calculation {calculation_id} did not finish in time "
+        f"(last status: {last_status}).",
+        calculation_id,
+        last_status,
+    )

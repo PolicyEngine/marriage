@@ -26,12 +26,13 @@ bun run test:ci tests/request-recovery.test.jsx tests/api.test.js
 ## Optional UK integration checks
 
 `bun run test:live:uk` starts the current checkout's backend and runs the UK
-integration suites through its UK adapter. These tests call the external public
-PolicyEngine UK model, so their availability and results depend on that service.
-The local backend sends no Public API credential, and no Auth0 client exists
-for local runs or this workflow (the production client in
-[the backend README](../backend/README.md) is for the Modal app only). So
-these checks stop working once the Public API requires a credential.
+integration suites through its UK adapter. These tests calculate on
+PolicyEngine's UK model outside this repository, so their availability and
+results depend on that service. No Auth0 client exists for local runs or this
+workflow (the production client in [the backend README](../backend/README.md)
+is for the Modal app only), so the local backend posts each UK household to
+www.policyengine.org's household calculation route, which adds the website's
+own credential.
 They run separately from standard CI. To run them in GitHub Actions, dispatch
 the separate **Live UK integration checks** workflow.
 

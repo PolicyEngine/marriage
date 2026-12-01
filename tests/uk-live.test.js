@@ -1,10 +1,12 @@
 /**
  * Live UK model tests.
  *
- * These hit api.policyengine.org. They exist because the unit tests only prove
- * we send the right JSON; they cannot prove the model does anything with it. A
- * field that reaches the API but changes no output is a field that silently
- * lies to the user, which is the failure mode these guard against.
+ * These calculate through the local backend, which posts to
+ * www.policyengine.org's household calculation route. They exist because the
+ * unit tests only prove we send the right JSON; they cannot prove the model
+ * does anything with it. A field that reaches the API but changes no output is
+ * a field that silently lies to the user, which is the failure mode these
+ * guard against.
  *
  * Each case asserts a direction and a mechanism, not a hardcoded number, so
  * they survive routine parameter uprating.
