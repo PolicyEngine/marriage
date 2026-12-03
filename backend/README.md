@@ -67,16 +67,23 @@ With this backend's own credential (see below), it submits the household to
 API v2's `POST /v2/household-calculations` on API v1's service
 (`POLICYENGINE_API_URL`): each value as a plain value for the household's one
 year (`null` for a value to calculate), and the axes in the request's own
-`axes` field. It then reads `GET /v2/household-calculations/{id}` every 2
-seconds until the calculation succeeds or fails (`household_calculation_client.py`).
-API v2 stores no household or policy for these calculations. The whole
-request, token included, has 110 seconds, which leaves time within the Modal
-function's 120-second timeout and the page's own 120-second limit; a
-calculation that has not finished by then is answered with a 500. A submission
-is sent again only when no calculation can exist: a connection that failed
-before the request was sent, or API v2's own 503. Reads are retried after 429,
-502, 503, 504 or a failed connection. Each failure after the submission is
-logged with the calculation's ID.
+`axes` field. It then reads `GET /v2/household-calculations/{id}` until the
+calculation succeeds or fails (`household_calculation_client.py`): every second
+for the first 10 seconds after the submission is accepted, when a warm
+calculation usually finishes, then every 2 seconds, as policyengine-app-v2's
+helper does. API v2 stores no household or policy for these calculations. The
+request has 110 seconds from its start, token request included, which leaves
+time within the Modal function's 120-second timeout and the page's own
+120-second limit; a calculation that has not finished by then is answered with
+a 500. Each request to API v1's service is given the time left, at least 1
+second, and httpx applies that to each connection and each read separately, so
+a request in progress can end a little after the limit. A submission is sent
+again only when no calculation can exist: a connection that failed before the
+request was sent, or API v2's own 503. Reads are retried after 429, 502, 503,
+504, a refused or broken connection or a timeout, 2 seconds later or after
+Retry-After when that is longer. Each failure after the submission is logged
+with the calculation's ID. API v2's error messages are not logged, since they
+can quote the household's input values.
 
 The calculated household comes back with each value keyed by the year, as
 `/calculate` answered it, and stays in `result`. The versioned series subtracts
@@ -142,8 +149,8 @@ time are stored.
 A token request that Auth0 refuses, redirects, breaks off or answers without a
 token, or that times out, returns the usual 500 "unavailable" error and sends
 nothing to API v1's service. The 10-second token timeout applies to each
-connection and read of the token request; the 110-second limit covers the whole
-UK request.
+connection and each read of the token request; the 110-second limit counts from
+the start of the UK request, so the token request's time comes out of it.
 A 401 from API v1's service is logged with the client ID and is never answered
 with a new token, which would be refused too; check that the client is on API
 v1's `PUBLIC_API_SERVER_CLIENT_IDS` and that its tenant and audience match.

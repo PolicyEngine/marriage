@@ -3,14 +3,14 @@
 API v1's service (the address in POLICYENGINE_API_URL) serves API v2's /v2/
 routes. ``calculate_household`` submits a household given in the request with
 ``POST /v2/household-calculations``, which answers 202 with the calculation's
-ID, then reads ``GET /v2/household-calculations/{id}`` every two seconds until
-the calculation succeeds or fails, or the deadline passes. API v2 stores no
-household or policy for it, only the calculation's job, which a later deploy of
-the simulation service deletes; so a finished calculation is read once, here,
-and never again.
+ID, then reads ``GET /v2/household-calculations/{id}`` until the calculation
+succeeds or fails, or the deadline passes: every second for the first ten
+seconds after the submission is accepted, when a warm calculation usually
+finishes, then every two seconds. API v2 stores no household or policy for it,
+only the calculation's job record.
 
-When a request is sent again follows policyengine-app-v2's TypeScript helper
-(``packages/public-api-forwarding``):
+The read timing and when a request is sent again follow policyengine-app-v2's
+TypeScript helper (``packages/public-api-forwarding``):
 
 - A submission is sent again only when no calculation can exist: the
   connection failed before the request was sent, or API v2 answered 503 with
@@ -19,12 +19,16 @@ When a request is sent again follows policyengine-app-v2's TypeScript helper
   503, a timeout while waiting for the answer, or a connection that broke
   after the request was sent is not retried, since the calculation may exist
   and a second submission would start a second one.
-- A read is retried after 429, 502, 503 or 504, or a failed connection, until
-  the deadline. After a 429 or 503 it waits for Retry-After when that is
-  longer than the two seconds between reads.
+- A read is retried after 429, 502, 503 or 504, or a request that failed in
+  transport (a refused or broken connection, a timeout), until the deadline.
+  It waits two seconds first, or for Retry-After after a 429 or 503 when that
+  is longer.
 
 Every error raised after the submission was accepted names the calculation's
-ID, so its job can be found in API v1's logs and database.
+ID, so its job can be found in API v1's logs and database. Each request is
+given the time left before the deadline, at least one second, and httpx
+applies that to each connection and each read separately, so a request in
+progress can end a little after the deadline.
 """
 
 from __future__ import annotations
@@ -38,7 +42,14 @@ from typing import Any
 import httpx
 
 SUBMISSION_PATH = "/v2/household-calculations"
+# The wait between reads once EARLY_POLL_PERIOD_SECONDS have passed since the
+# submission was accepted, and before trying again after a retried answer or
+# a request that failed.
 POLL_INTERVAL_SECONDS = 2.0
+# The wait before each read during the first EARLY_POLL_PERIOD_SECONDS after
+# the submission is accepted.
+EARLY_POLL_INTERVAL_SECONDS = 1.0
+EARLY_POLL_PERIOD_SECONDS = 10.0
 # No request is given less time than this, even at the deadline.
 MINIMUM_REQUEST_TIMEOUT_SECONDS = 1.0
 RETRIED_READ_STATUSES = frozenset({429, 502, 503, 504})
@@ -124,9 +135,9 @@ def calculate_household(
     ``api_url`` is API v1's service address without a trailing slash,
     ``headers`` go with every request (this backend's credential),
     ``request_body`` is the submission's body and ``deadline`` the
-    ``time.monotonic()`` value by which the calculation must have finished.
-    Returns the succeeded calculation's ``result.item``, whose
-    ``result.household`` holds the calculated household.
+    ``time.monotonic()`` value after which no request is sent.
+    Returns the calculated household: the succeeded calculation's
+    ``result.household``.
 
     Raises a HouseholdCalculationError subclass for every other outcome.
     """
@@ -143,7 +154,8 @@ def calculate_household(
     )
 
 
-def _request_timeout(deadline: float) -> float:
+def request_timeout(deadline: float) -> float:
+    """The time left before ``deadline``, but at least one second."""
     return max(deadline - time.monotonic(), MINIMUM_REQUEST_TIMEOUT_SECONDS)
 
 
@@ -197,6 +209,10 @@ def _wait_to_submit_again(wait_seconds: float, deadline: float) -> bool:
     return True
 
 
+def _submission_timed_out(message: str) -> HouseholdCalculationTimedOut:
+    return HouseholdCalculationTimedOut(message, None, None)
+
+
 def _submit(
     submission_url: str,
     headers: Mapping[str, str],
@@ -205,27 +221,38 @@ def _submit(
 ) -> tuple[str, str]:
     while True:
         if time.monotonic() >= deadline:
-            raise HouseholdCalculationTimedOut(
-                "The household calculation could not be submitted in time.",
-                None,
-                None,
+            raise _submission_timed_out(
+                "The household calculation could not be submitted in time."
             )
         try:
             response = httpx.post(
                 submission_url,
                 json=request_body,
                 headers=dict(headers),
-                timeout=_request_timeout(deadline),
+                timeout=request_timeout(deadline),
                 follow_redirects=False,
             )
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             # Nothing was sent, so no calculation exists.
-            if not _wait_to_submit_again(POLL_INTERVAL_SECONDS, deadline):
-                raise HouseholdCalculationUnavailable(
-                    f"API v2 could not be reached: {error.__class__.__name__}."
+            if _wait_to_submit_again(POLL_INTERVAL_SECONDS, deadline):
+                continue
+            if time.monotonic() >= deadline:
+                raise _submission_timed_out(
+                    "API v2 could not be reached before the deadline "
+                    f"({error.__class__.__name__})."
                 ) from error
-            continue
+            raise HouseholdCalculationUnavailable(
+                f"API v2 could not be reached: {error.__class__.__name__}."
+            ) from error
         except httpx.HTTPError as error:
+            # The submission had the time left, so a timeout here usually
+            # means the deadline has passed.
+            if time.monotonic() >= deadline:
+                raise _submission_timed_out(
+                    "API v2 did not answer the household calculation submission "
+                    f"before the deadline ({error.__class__.__name__}); the "
+                    "calculation may exist."
+                ) from error
             raise HouseholdCalculationUnavailable(
                 "API v2's answer to the household calculation submission was "
                 f"lost ({error.__class__.__name__}); the calculation may exist."
@@ -254,6 +281,7 @@ def _accepted_calculation(body: Any) -> tuple[str, str]:
     if (
         not isinstance(calculation_id, str)
         or CALCULATION_ID_PATTERN.fullmatch(calculation_id) is None
+        or not isinstance(calculation_status, str)
         or calculation_status not in UNFINISHED_STATUSES | FINISHED_STATUSES
     ):
         raise HouseholdCalculationUnavailable(
@@ -270,29 +298,47 @@ def _read_until_finished(
     calculation_status: str,
     deadline: float,
 ) -> dict[str, Any]:
+    accepted_at = time.monotonic()
+
+    def read_interval_seconds() -> float:
+        # Reads come sooner while a warm calculation is likely to finish, so
+        # its result isn't held for a whole interval.
+        if time.monotonic() - accepted_at < EARLY_POLL_PERIOD_SECONDS:
+            return EARLY_POLL_INTERVAL_SECONDS
+        return POLL_INTERVAL_SECONDS
+
     # A calculation the submission's answer says has finished is read at once,
     # for its result or error. Otherwise: wait, read, then stop if the
     # deadline has come, so that the last read happens at the deadline.
     next_wait_seconds = (
-        0.0 if calculation_status in FINISHED_STATUSES else POLL_INTERVAL_SECONDS
+        0.0 if calculation_status in FINISHED_STATUSES else read_interval_seconds()
     )
-    last_status = calculation_status
+    last_status: str | None = calculation_status
     while True:
         wait_seconds = min(next_wait_seconds, max(deadline - time.monotonic(), 0.0))
         if wait_seconds > 0:
             time.sleep(wait_seconds)
+        # After a retried answer or a request that failed, wait a whole
+        # interval before trying again.
         next_wait_seconds = POLL_INTERVAL_SECONDS
         try:
             response = httpx.get(
                 read_url,
                 headers=dict(headers),
-                timeout=_request_timeout(deadline),
+                timeout=request_timeout(deadline),
                 follow_redirects=False,
             )
         except httpx.TransportError as error:
             if time.monotonic() >= deadline:
                 raise _timed_out(calculation_id, last_status) from error
             continue
+        except httpx.HTTPError as error:
+            # Such as a body whose content encoding is broken.
+            raise HouseholdCalculationUnavailable(
+                f"A read of household calculation {calculation_id} gave an "
+                f"unreadable answer ({error.__class__.__name__}).",
+                calculation_id,
+            ) from error
         if response.status_code in RETRIED_READ_STATUSES:
             if time.monotonic() >= deadline:
                 raise _timed_out(calculation_id, last_status)
@@ -308,18 +354,18 @@ def _read_until_finished(
                 calculation_id,
             )
         item = _result_item(body)
-        last_status = item.get("status") if item else None
+        read_status = item.get("status") if item else None
+        last_status = read_status if isinstance(read_status, str) else None
         if last_status == "succeeded":
             result = item.get("result")
-            if not isinstance(result, dict) or not isinstance(
-                result.get("household"), dict
-            ):
+            household = result.get("household") if isinstance(result, dict) else None
+            if not isinstance(household, dict):
                 raise HouseholdCalculationUnavailable(
                     f"Household calculation {calculation_id} succeeded, but its "
                     "result could not be read.",
                     calculation_id,
                 )
-            return item
+            return household
         if last_status == "failed":
             error = item.get("error")
             error = error if isinstance(error, dict) else {}
@@ -338,6 +384,7 @@ def _read_until_finished(
             )
         if time.monotonic() >= deadline:
             raise _timed_out(calculation_id, last_status)
+        next_wait_seconds = read_interval_seconds()
 
 
 def _timed_out(

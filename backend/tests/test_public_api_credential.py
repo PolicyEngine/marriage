@@ -224,7 +224,7 @@ def public_api(monkeypatch):
     fake_public_api = FakePublicApi()
     monkeypatch.setattr(httpx, "post", fake_public_api.post)
     monkeypatch.setattr(httpx, "get", fake_public_api.get)
-    # The adapter waits two seconds before each read of a calculation.
+    # The adapter waits before each read of a calculation.
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     return fake_public_api
 
