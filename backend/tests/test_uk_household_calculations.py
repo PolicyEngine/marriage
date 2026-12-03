@@ -2,7 +2,8 @@
 
 With the five POLICYENGINE_API_* settings, as the Modal secret provides them,
 the adapter submits each UK household to /v2/household-calculations on API v1's
-service, then reads the calculation every two seconds until it succeeds or
+service, then reads the calculation every second for the first ten seconds
+after it is accepted and every two seconds after that, until it succeeds or
 fails, for at most 110 seconds from the start of the request. Without them, as
 in local runs and the manual live UK workflow, it posts the household to
 www.policyengine.org's household calculation route, which adds the website's
@@ -142,12 +143,28 @@ def api_v2_error_answer(status_code, method="POST", url=SUBMISSION_URL, **extra)
     )
 
 
+def read_answer_with_item(**item_fields):
+    """A read's answer whose ``result.item`` holds only the given fields."""
+    return json_answer(
+        200,
+        {
+            "status": "ok",
+            "message": None,
+            "result": {"item": {"calculation_id": CALCULATION_ID, **item_fields}},
+        },
+        "GET",
+        READ_URL,
+    )
+
+
 class FakeApiV2:
     """Stands in for httpx.post and httpx.get on /v2/household-calculations.
 
     Each list of answers is used in order: an httpx.Response, an exception to
-    raise, or a calculation status for a read. Once a list is used up, a
-    submission is accepted and a read finds the calculation succeeded.
+    raise, a calculation status for a read, or a function called with no
+    arguments that returns or raises one of those (to move the clock first).
+    Once a list is used up, a submission is accepted and a read finds the
+    calculation succeeded.
     """
 
     def __init__(self, clock):
@@ -162,6 +179,8 @@ class FakeApiV2:
             {"url": url, "at": self.clock.monotonic_seconds, **options}
         )
         answer = self.submission_answers.pop(0) if self.submission_answers else None
+        if callable(answer):
+            answer = answer()
         if isinstance(answer, Exception):
             raise answer
         return answer if answer is not None else accepted_answer()
@@ -169,6 +188,8 @@ class FakeApiV2:
     def get(self, url, **options):
         self.reads.append({"url": url, "at": self.clock.monotonic_seconds, **options})
         answer = self.read_answers.pop(0) if self.read_answers else "succeeded"
+        if callable(answer):
+            answer = answer()
         if isinstance(answer, Exception):
             raise answer
         if isinstance(answer, httpx.Response):
@@ -299,15 +320,30 @@ def test_household_net_income_is_requested_for_the_accounting(credentials, api_v
     assert response["accounting"]["series"]["financial_resources"] == [28000]
 
 
-def test_calculation_is_read_every_two_seconds_until_it_succeeds(
+def test_calculation_is_read_every_second_for_ten_seconds_then_every_two(
     credentials, api_v2, clock
 ):
-    api_v2.read_answers = ["running", "running", "succeeded"]
+    api_v2.read_answers = ["running"] * 11 + ["succeeded"]
 
     response = calculate_uk_household(uk_household(), 1)
 
-    assert [read["url"] for read in api_v2.reads] == [READ_URL] * 3
-    assert clock.sleeps == [2, 2, 2]
+    accepted_at = api_v2.submissions[0]["at"]
+    assert [read["url"] for read in api_v2.reads] == [READ_URL] * 12
+    assert [read["at"] - accepted_at for read in api_v2.reads] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        12,
+        14,
+    ]
+    assert clock.sleeps == [1] * 10 + [2, 2]
     assert all(
         read["headers"] == {"Authorization": f"Bearer {ACCESS_TOKEN}"}
         and read["follow_redirects"] is False
@@ -323,13 +359,17 @@ def test_calculation_is_read_every_two_seconds_until_it_succeeds(
     ]
 
 
-def test_failed_calculation_is_reported_with_its_id(credentials, api_v2, caplog):
+def test_failed_calculation_is_logged_with_its_id_and_not_its_message(
+    credentials, api_v2, caplog
+):
+    """API v2's message can quote an input value; this backend logs no inputs."""
     api_v2.read_answers = [
         api_v2.calculation_answer(
             "failed",
             error={
-                "code": "invalid_inputs",
-                "message": "Unrecognized inputs",
+                "code": "invalid_household",
+                "message": "'a value someone typed' is not a known value for "
+                "'tenure_type'",
                 "input_errors": [],
                 "spm_error": None,
             },
@@ -341,7 +381,8 @@ def test_failed_calculation_is_reported_with_its_id(credentials, api_v2, caplog)
 
     assert str(raised.value) == NOT_COMPLETED_MESSAGE
     assert CALCULATION_ID in caplog.text
-    assert "invalid_inputs" in caplog.text
+    assert "invalid_household" in caplog.text
+    assert "a value someone typed" not in caplog.text
     assert len(api_v2.submissions) == 1
 
 
@@ -411,6 +452,63 @@ def test_submission_is_not_sent_again_when_a_calculation_may_exist(
 
 
 @pytest.mark.parametrize(
+    "unanswered_submission",
+    [
+        httpx.ReadTimeout("Timed out while reading"),
+        httpx.ConnectTimeout("Timed out while connecting"),
+    ],
+    ids=["read-timeout", "connect-timeout"],
+)
+def test_submission_unanswered_at_the_time_limit_took_too_long(
+    credentials, api_v2, clock, unanswered_submission
+):
+    def time_out_at_the_time_limit():
+        clock.monotonic_seconds = STARTING_MONOTONIC_SECONDS + 110
+        raise unanswered_submission
+
+    api_v2.submission_answers = [time_out_at_the_time_limit]
+
+    with pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == TIME_LIMIT_MESSAGE
+    assert len(api_v2.submissions) == 1
+    assert api_v2.reads == []
+
+
+def test_submission_accepted_at_the_time_limit_is_read_once(credentials, api_v2, clock):
+    def accept_at_the_time_limit():
+        clock.monotonic_seconds = STARTING_MONOTONIC_SECONDS + 110
+        return accepted_answer()
+
+    api_v2.submission_answers = [accept_at_the_time_limit]
+
+    response = calculate_uk_household(uk_household(), 1)
+
+    [read] = api_v2.reads
+    assert read["timeout"] == pytest.approx(1.0)
+    assert response["status"] == "ok"
+
+
+def test_submission_waits_out_retry_after_on_api_v2_503(credentials, api_v2):
+    api_v2.submission_answers = [
+        json_answer(
+            503,
+            {"status": "error", "message": "Busy"},
+            "POST",
+            SUBMISSION_URL,
+            headers={"Retry-After": "5"},
+        )
+    ]
+
+    response = calculate_uk_household(uk_household(), 1)
+
+    first_submission, second_submission = api_v2.submissions
+    assert second_submission["at"] - first_submission["at"] == pytest.approx(5)
+    assert response["status"] == "ok"
+
+
+@pytest.mark.parametrize(
     "first_answer",
     [
         api_v2_error_answer(429, "GET", READ_URL),
@@ -422,12 +520,13 @@ def test_submission_is_not_sent_again_when_a_calculation_may_exist(
     ],
     ids=["429", "502", "503", "504", "read-timeout", "connection-refused"],
 )
-def test_read_is_retried_after_a_brief_outage(credentials, api_v2, first_answer):
+def test_read_is_retried_after_a_brief_outage(credentials, api_v2, clock, first_answer):
     api_v2.read_answers = [first_answer, "succeeded"]
 
     response = calculate_uk_household(uk_household(), 1)
 
     assert [read["url"] for read in api_v2.reads] == [READ_URL] * 2
+    assert clock.sleeps == [1, 2]
     assert len(api_v2.submissions) == 1
     assert response["status"] == "ok"
 
@@ -446,7 +545,29 @@ def test_read_waits_out_retry_after(credentials, api_v2, clock):
 
     calculate_uk_household(uk_household(), 1)
 
-    assert clock.sleeps == [2, 7]
+    assert clock.sleeps == [1, 7]
+
+
+@pytest.mark.parametrize(
+    "retry_after",
+    ["0", "-5", "nan", "Wed, 21 Oct 2026 07:28:00 GMT"],
+    ids=["zero", "negative", "nan", "date"],
+)
+def test_read_retry_waits_at_least_two_seconds(credentials, api_v2, clock, retry_after):
+    api_v2.read_answers = [
+        json_answer(
+            429,
+            {"status": "error", "message": "Too many requests"},
+            "GET",
+            READ_URL,
+            headers={"Retry-After": retry_after},
+        ),
+        "succeeded",
+    ]
+
+    calculate_uk_household(uk_household(), 1)
+
+    assert clock.sleeps == [1, 2]
 
 
 def test_refused_credential_is_reported_without_another_token(
@@ -464,10 +585,35 @@ def test_refused_credential_is_reported_without_another_token(
     assert len(api_v2.submissions) == 1
 
 
+@pytest.mark.parametrize(
+    ("status_code", "expected_message"),
+    [
+        (401, UNAVAILABLE_MESSAGE),
+        (404, NOT_COMPLETED_MESSAGE),
+        (500, UNAVAILABLE_MESSAGE),
+    ],
+    ids=["401", "404", "500"],
+)
+def test_refused_read_is_logged_with_its_id(
+    credentials, api_v2, caplog, status_code, expected_message
+):
+    api_v2.read_answers = [api_v2_error_answer(status_code, "GET", READ_URL)]
+
+    with caplog.at_level(logging.INFO), pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == expected_message
+    assert CALCULATION_ID in caplog.text
+    assert str(status_code) in caplog.text
+    assert len(api_v2.submissions) == 1
+
+
 def test_refused_household_is_not_completed(credentials, api_v2, caplog):
+    """API v2's message can quote an input value; this backend logs no inputs."""
     api_v2.submission_answers = [
         api_v2_error_answer(
-            422, code="missing_parameters", missing_parameters=["gov.example"]
+            422,
+            message="household.people.you.age: 'a value someone typed' is not a number",
         )
     ]
 
@@ -476,6 +622,7 @@ def test_refused_household_is_not_completed(credentials, api_v2, caplog):
 
     assert str(raised.value) == NOT_COMPLETED_MESSAGE
     assert "422" in caplog.text
+    assert "a value someone typed" not in caplog.text
     assert api_v2.reads == []
 
 
@@ -485,11 +632,12 @@ def test_refused_household_is_not_completed(credentials, api_v2, caplog):
         accepted_answer(calculation_id=None),
         accepted_answer(calculation_id="../../v2/policies"),
         accepted_answer(calculation_status="unknown"),
+        accepted_answer(calculation_status=["pending"]),
         httpx.Response(
             202, text="not json", request=httpx.Request("POST", SUBMISSION_URL)
         ),
     ],
-    ids=["no-id", "id-with-a-path", "unknown-status", "not-json"],
+    ids=["no-id", "id-with-a-path", "unknown-status", "list-status", "not-json"],
 )
 def test_unreadable_acceptance_is_not_read(credentials, api_v2, acceptance):
     api_v2.submission_answers = [acceptance]
@@ -499,6 +647,29 @@ def test_unreadable_acceptance_is_not_read(credentials, api_v2, acceptance):
 
     assert str(raised.value) == UNAVAILABLE_MESSAGE
     assert api_v2.reads == []
+
+
+@pytest.mark.parametrize(
+    "unreadable_read",
+    [
+        read_answer_with_item(status=["running"]),
+        read_answer_with_item(status={"value": "running"}),
+        read_answer_with_item(status="succeeded", result={"household": None}),
+        httpx.DecodingError("Error -3 while decompressing data"),
+    ],
+    ids=["list-status", "object-status", "no-household", "broken-encoding"],
+)
+def test_unreadable_read_is_logged_with_its_id(
+    credentials, api_v2, caplog, unreadable_read
+):
+    api_v2.read_answers = [unreadable_read]
+
+    with caplog.at_level(logging.INFO), pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == UNAVAILABLE_MESSAGE
+    assert CALCULATION_ID in caplog.text
+    assert len(api_v2.submissions) == 1
 
 
 def test_without_settings_the_household_goes_to_the_website_route(api_v2, clock):
@@ -527,3 +698,18 @@ def test_without_settings_the_household_goes_to_the_website_route(api_v2, clock)
     assert website_call["timeout"] == pytest.approx(110)
     assert api_v2.reads == []
     assert response["accounting"]["series"]["household_net_income"] == [28000] * 2
+
+
+def test_website_route_unanswered_at_the_time_limit_took_too_long(api_v2, clock):
+    def time_out_at_the_time_limit():
+        clock.monotonic_seconds = STARTING_MONOTONIC_SECONDS + 110
+        raise httpx.ReadTimeout("Timed out while reading")
+
+    api_v2.submission_answers = [time_out_at_the_time_limit]
+
+    with pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == TIME_LIMIT_MESSAGE
+    [website_call] = api_v2.submissions
+    assert website_call["url"] == WEBSITE_URL
