@@ -165,7 +165,11 @@ www.policyengine.org's household calculation route (`POST
 /api/household/calculate`, in policyengine-app-v2's website) as
 `{"country": "uk", "household": ...}`. That route needs no credential from its
 caller, adds the website's own, and answers as `/calculate` does. It has the
-same 110 seconds.
+same 110 seconds. The website's firewall allows 30 household calculations a
+minute from one IP address, counted in fixed 60-second windows, and answers 429
+without `Retry-After` over that. The adapter then waits 60 seconds, or for a
+`Retry-After` the answer gives (at least 2 seconds), and posts again, unless the
+wait would reach the 110-second limit.
 Inside a Modal container the five are required, so empty values in the secret
 fail every UK request instead of silently dropping the credential. Setting
 only some of them is refused everywhere, and so is a `POLICYENGINE_API_URL`

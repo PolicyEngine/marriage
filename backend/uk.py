@@ -52,12 +52,19 @@ WEBSITE_HOUSEHOLD_CALCULATION_URL = (
     "https://www.policyengine.org/api/household/calculate"
 )
 # Seconds from the start of a request, the token request included, after which
-# a UK calculation is given up and no further request is sent. Each request is
-# given the time left (at least one second), which httpx applies to each
+# a UK calculation is given up: nothing is submitted or retried after it,
+# though a calculation accepted at the limit is still read once. Each request
+# is given the time left (at least one second), which httpx applies to each
 # connection and each read separately, so one in progress can end a little
 # later. It leaves time within the Modal function's 120-second timeout and the
 # page's own 120-second limit (see backend/README.md).
 UK_CALCULATION_TIME_LIMIT_SECONDS = 110
+# www.policyengine.org's firewall allows 30 household calculations a minute
+# from one IP address, counted in fixed 60-second windows, and over that
+# answers 429 without Retry-After before the route runs. So a 429 is posted
+# again once the window has ended, or after the Retry-After an answer gives.
+WEBSITE_RATE_LIMIT_WAIT_SECONDS = 60
+MINIMUM_WEBSITE_RETRY_WAIT_SECONDS = 2
 UNAVAILABLE_MESSAGE = "The UK calculation service is unavailable. Try again."
 NOT_COMPLETED_MESSAGE = "The UK calculation service could not complete the request."
 TIME_LIMIT_MESSAGE = "The UK calculation took too long. Try again."
@@ -293,29 +300,50 @@ def calculate_on_api_v2(
         raise CalculationError(UNAVAILABLE_MESSAGE) from error
 
 
+def _website_retry_wait_seconds(response: httpx.Response) -> float:
+    """Retry-After in whole seconds (at least 2), or the firewall's window."""
+    retry_after = response.headers.get("Retry-After", "").strip()
+    if re.fullmatch(r"[0-9]{1,4}", retry_after):
+        return max(int(retry_after), MINIMUM_WEBSITE_RETRY_WAIT_SECONDS)
+    return WEBSITE_RATE_LIMIT_WAIT_SECONDS
+
+
 def calculate_through_website(situation: dict[str, Any], deadline: float) -> Any:
     """Returns the household www.policyengine.org's route calculated.
 
     The route takes /calculate's household, axes included, and answers as
-    /calculate does: {status, message, result}.
+    /calculate does: {status, message, result}. A 429 is posted again after
+    its wait when that leaves time before ``deadline``.
     """
-    try:
-        response = httpx.post(
-            WEBSITE_HOUSEHOLD_CALCULATION_URL,
-            json={"country": "uk", "household": situation},
-            timeout=request_timeout(deadline),
-            follow_redirects=False,
-        )
-        response.raise_for_status()
-        data = response.json()
-    except httpx.HTTPError as error:
-        # The request had the time left, so failing at the deadline means the
-        # time limit was reached.
-        if time.monotonic() >= deadline:
-            raise CalculationError(TIME_LIMIT_MESSAGE) from error
-        raise CalculationError(UNAVAILABLE_MESSAGE) from error
-    except ValueError as error:
-        raise CalculationError(UNAVAILABLE_MESSAGE) from error
+    while True:
+        try:
+            response = httpx.post(
+                WEBSITE_HOUSEHOLD_CALCULATION_URL,
+                json={"country": "uk", "household": situation},
+                timeout=request_timeout(deadline),
+                follow_redirects=False,
+            )
+            if response.status_code == 429:
+                wait_seconds = _website_retry_wait_seconds(response)
+                if time.monotonic() + wait_seconds < deadline:
+                    LOGGER.warning(
+                        "www.policyengine.org's household calculation route "
+                        "answered 429; posting again in %s seconds.",
+                        wait_seconds,
+                    )
+                    time.sleep(wait_seconds)
+                    continue
+            response.raise_for_status()
+            data = response.json()
+        except httpx.HTTPError as error:
+            # The request had the time left, so failing at the deadline means
+            # the time limit was reached.
+            if time.monotonic() >= deadline:
+                raise CalculationError(TIME_LIMIT_MESSAGE) from error
+            raise CalculationError(UNAVAILABLE_MESSAGE) from error
+        except ValueError as error:
+            raise CalculationError(UNAVAILABLE_MESSAGE) from error
+        break
     if not isinstance(data, dict) or data.get("status") == "error":
         raise CalculationError(NOT_COMPLETED_MESSAGE)
     return data.get("result", data)

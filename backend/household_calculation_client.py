@@ -148,7 +148,8 @@ def calculate_household(
     ``api_url`` is API v1's service address without a trailing slash,
     ``headers`` go with every request (this backend's credential),
     ``request_body`` is the submission's body and ``deadline`` the
-    ``time.monotonic()`` value after which no request is sent.
+    ``time.monotonic()`` value after which nothing is submitted or retried; a
+    calculation accepted at the deadline is still read once.
     Returns the succeeded calculation's ID and calculated household
     (``result.household``).
 

@@ -31,8 +31,11 @@ server serves at the root — matches the Oregon Kicker convention.
 ## US childcare, early education and disability
 
 US calculations use the app-owned [household backend](backend/README.md), pinned
-to PolicyEngine US 1.824.1. UK policy calculations still use the public v1 API,
-through the same backend, which applies the calculator’s rent accounting. Set
+to PolicyEngine US 1.824.1. UK policy calculations run on API v2's household
+calculations, through the same backend, which applies the calculator’s rent
+accounting; without the backend's API v1 credential, as in local runs, they go
+through www.policyengine.org's household calculation route
+(see [backend/README.md](backend/README.md)). Set
 `NEXT_PUBLIC_US_API_URL=http://127.0.0.1:8012` to use a local backend for both
 countries in development. Production defaults to the deployed Modal service and
 rejects responses whose model version differs from the committed metadata.
