@@ -6,8 +6,9 @@ routes. ``calculate_household`` submits a household given in the request with
 ID, then reads ``GET /v2/household-calculations/{id}`` until the calculation
 succeeds or fails, or the deadline passes: every second for the first ten
 seconds after the submission is accepted, when a warm calculation usually
-finishes, then every two seconds. API v2 stores no household or policy for it,
-only the calculation's job record.
+finishes, then every two seconds. API v2 saves no household or policy record
+for it, but keeps the household it was sent and the result with the
+calculation's job.
 
 The read timing and when a request is sent again follow policyengine-app-v2's
 TypeScript helper (``packages/public-api-forwarding``):
@@ -15,17 +16,19 @@ TypeScript helper (``packages/public-api-forwarding``):
 - A submission is sent again only when no calculation can exist: the
   connection failed before the request was sent, or API v2 answered 503 with
   its own error body (``{"status": "error", "message": ...}``), which it gives
-  only before the simulation service creates a job. A 502, a load balancer's
+  only when no calculation will run. A 502, a load balancer's
   503, a timeout while waiting for the answer, or a connection that broke
   after the request was sent is not retried, since the calculation may exist
   and a second submission would start a second one.
-- A read is retried after 429, 502, 503 or 504, or a request that failed in
-  transport (a refused or broken connection, a timeout), until the deadline.
-  It waits two seconds first, or for Retry-After after a 429 or 503 when that
-  is longer.
+- A read is given at most 30 seconds, and is retried after 429, 502, 503 or
+  504, or a request that failed in transport (a refused or broken connection,
+  a timeout), until the deadline. It waits two seconds first, or for
+  Retry-After after a 429 or 503 when that is longer. A submission is given
+  the time left before the deadline, since timing it out sooner would leave a
+  calculation that may exist.
 
 Every error raised after the submission was accepted names the calculation's
-ID, so its job can be found in API v1's logs and database. Each request is
+ID, so its job can be found in API v2's logs and records. Each request is
 given the time left before the deadline, at least one second, and httpx
 applies that to each connection and each read separately, so a request in
 progress can end a little after the deadline.
@@ -37,7 +40,7 @@ import math
 import re
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -50,6 +53,9 @@ POLL_INTERVAL_SECONDS = 2.0
 # the submission is accepted.
 EARLY_POLL_INTERVAL_SECONDS = 1.0
 EARLY_POLL_PERIOD_SECONDS = 10.0
+# The longest a read may take, as in policyengine-app-v2's helper; a read
+# that stalls is given up and sent again.
+READ_TIMEOUT_SECONDS = 30.0
 # No request is given less time than this, even at the deadline.
 MINIMUM_REQUEST_TIMEOUT_SECONDS = 1.0
 RETRIED_READ_STATUSES = frozenset({429, 502, 503, 504})
@@ -58,6 +64,13 @@ UNFINISHED_STATUSES = frozenset({"pending", "running"})
 FINISHED_STATUSES = frozenset({"succeeded", "failed"})
 # A calculation ID is a UUID; this also keeps it one segment of the read's path.
 CALCULATION_ID_PATTERN = re.compile(r"[0-9A-Fa-f-]{1,64}")
+
+
+class CalculatedHousehold(NamedTuple):
+    """A succeeded calculation: its ID and the household it calculated."""
+
+    calculation_id: str
+    household: dict[str, Any]
 
 
 class HouseholdCalculationError(Exception):
@@ -73,38 +86,38 @@ class HouseholdCalculationUnavailable(HouseholdCalculationError):
 
 
 class HouseholdCalculationRefused(HouseholdCalculationError):
-    """API v2 answered an error status that is not retried.
+    """API v2 answered an error status, ``status_code``, that is not retried.
 
-    ``status_code`` is the HTTP status and ``api_message`` API v2's own
-    ``message``, when the answer had one.
+    API v2's own message is not kept: it can quote the household's input
+    values.
     """
 
     def __init__(
         self,
         message: str,
         status_code: int,
-        api_message: str | None,
         calculation_id: str | None = None,
     ) -> None:
         super().__init__(message, calculation_id)
         self.status_code = status_code
-        self.api_message = api_message
 
 
 class HouseholdCalculationFailed(HouseholdCalculationError):
-    """The calculation ran and failed: ``code`` (null when the household
-    function raised or was cancelled) and ``api_message`` are API v2's."""
+    """The calculation ran and failed with API v2's error ``code`` (null when
+    the household function raised or was cancelled).
+
+    API v2's error message is not kept: it can quote the household's input
+    values.
+    """
 
     def __init__(
         self,
         message: str,
         calculation_id: str,
         code: str | None,
-        api_message: str | None,
     ) -> None:
         super().__init__(message, calculation_id)
         self.code = code
-        self.api_message = api_message
 
 
 class HouseholdCalculationTimedOut(HouseholdCalculationError):
@@ -129,15 +142,15 @@ def calculate_household(
     headers: Mapping[str, str],
     request_body: Mapping[str, Any],
     deadline: float,
-) -> dict[str, Any]:
+) -> CalculatedHousehold:
     """Submit a household calculation and read it until it finishes.
 
     ``api_url`` is API v1's service address without a trailing slash,
     ``headers`` go with every request (this backend's credential),
     ``request_body`` is the submission's body and ``deadline`` the
     ``time.monotonic()`` value after which no request is sent.
-    Returns the calculated household: the succeeded calculation's
-    ``result.household``.
+    Returns the succeeded calculation's ID and calculated household
+    (``result.household``).
 
     Raises a HouseholdCalculationError subclass for every other outcome.
     """
@@ -165,12 +178,6 @@ def _json_body(response: httpx.Response) -> Any:
     except ValueError:
         # Not JSON, such as a load balancer's error page; the status still tells.
         return None
-
-
-def _api_message(body: Any) -> str | None:
-    if isinstance(body, dict) and isinstance(body.get("message"), str):
-        return body["message"]
-    return None
 
 
 def _is_api_v2_error_body(body: Any) -> bool:
@@ -270,7 +277,6 @@ def _submit(
             "API v2 refused the household calculation with HTTP "
             f"{response.status_code}.",
             response.status_code,
-            _api_message(body),
         )
 
 
@@ -297,7 +303,7 @@ def _read_until_finished(
     calculation_id: str,
     calculation_status: str,
     deadline: float,
-) -> dict[str, Any]:
+) -> CalculatedHousehold:
     accepted_at = time.monotonic()
 
     def read_interval_seconds() -> float:
@@ -325,7 +331,7 @@ def _read_until_finished(
             response = httpx.get(
                 read_url,
                 headers=dict(headers),
-                timeout=request_timeout(deadline),
+                timeout=min(READ_TIMEOUT_SECONDS, request_timeout(deadline)),
                 follow_redirects=False,
             )
         except httpx.TransportError as error:
@@ -350,11 +356,16 @@ def _read_until_finished(
                 f"API v2 answered HTTP {response.status_code} to a read of "
                 f"household calculation {calculation_id}.",
                 response.status_code,
-                _api_message(body),
                 calculation_id,
             )
         item = _result_item(body)
-        read_status = item.get("status") if item else None
+        if item is None or item.get("calculation_id") != calculation_id:
+            raise HouseholdCalculationUnavailable(
+                f"API v2's answer to a read of household calculation "
+                f"{calculation_id} names no calculation or another one.",
+                calculation_id,
+            )
+        read_status = item.get("status")
         last_status = read_status if isinstance(read_status, str) else None
         if last_status == "succeeded":
             result = item.get("result")
@@ -365,7 +376,7 @@ def _read_until_finished(
                     "result could not be read.",
                     calculation_id,
                 )
-            return household
+            return CalculatedHousehold(calculation_id, household)
         if last_status == "failed":
             error = item.get("error")
             error = error if isinstance(error, dict) else {}
@@ -374,7 +385,6 @@ def _read_until_finished(
                 f"Household calculation {calculation_id} failed.",
                 calculation_id,
                 code if isinstance(code, str) else None,
-                _api_message(error),
             )
         if last_status not in UNFINISHED_STATUSES:
             raise HouseholdCalculationUnavailable(

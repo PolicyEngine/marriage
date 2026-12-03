@@ -71,18 +71,21 @@ year (`null` for a value to calculate), and the axes in the request's own
 calculation succeeds or fails (`household_calculation_client.py`): every second
 for the first 10 seconds after the submission is accepted, when a warm
 calculation usually finishes, then every 2 seconds, as policyengine-app-v2's
-helper does. API v2 stores no household or policy for these calculations. The
-request has 110 seconds from its start, token request included, which leaves
+helper does. API v2 saves no household or policy record for these
+calculations, but keeps the household it was sent and the result with the
+calculation's job. The request has 110 seconds from its start, token request included, which leaves
 time within the Modal function's 120-second timeout and the page's own
 120-second limit; a calculation that has not finished by then is answered with
 a 500. Each request to API v1's service is given the time left, at least 1
-second, and httpx applies that to each connection and each read separately, so
-a request in progress can end a little after the limit. A submission is sent
+second, and at most 30 seconds for a read, as in policyengine-app-v2's helper;
+httpx applies that to each connection and each read separately, so a request
+in progress can end a little after the limit. A submission is sent
 again only when no calculation can exist: a connection that failed before the
 request was sent, or API v2's own 503. Reads are retried after 429, 502, 503,
 504, a refused or broken connection or a timeout, 2 seconds later or after
 Retry-After when that is longer. Each failure after the submission is logged
-with the calculation's ID. API v2's error messages are not logged, since they
+with the calculation's ID, including a succeeded calculation whose result lacks
+a value the accounting needs. API v2's error messages are not logged, since they
 can quote the household's input values.
 
 The calculated household comes back with each value keyed by the year, as

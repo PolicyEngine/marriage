@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from backend.household_calculation_client import (
+    CalculatedHousehold,
     HouseholdCalculationError,
     HouseholdCalculationFailed,
     HouseholdCalculationRefused,
@@ -238,8 +239,9 @@ def calculate_on_api_v2(
     situation: dict[str, Any],
     year: str,
     deadline: float,
-) -> dict[str, Any]:
-    """Returns the household API v2 calculated, its values keyed by ``year``.
+) -> CalculatedHousehold:
+    """Returns the calculation's ID and the household API v2 calculated, its
+    values keyed by ``year``.
 
     API v2 puts each plain value it is sent under the request's year, so the
     household comes back in the form /calculate answered for this backend's
@@ -249,7 +251,7 @@ def calculate_on_api_v2(
 
     API v2's error messages are not logged: they can quote the household's
     input values, which this backend does not log. The calculation's ID finds
-    its job, and the message with it, in API v1's records.
+    its job, and the message with it, in API v2's records.
     """
     try:
         return calculate_household(
@@ -334,15 +336,29 @@ def calculate_uk_household(household, accounting_version=None):
         requested.append(("households", name, "household_net_income", year))
     deadline = time.monotonic() + UK_CALCULATION_TIME_LIMIT_SECONDS
     tokens, headers = _api_v2_credential()
+    calculation_id = None
     if tokens is None:
         result = calculate_through_website(situation, deadline)
     else:
-        result = calculate_on_api_v2(tokens, headers, situation, year, deadline)
+        calculated = calculate_on_api_v2(tokens, headers, situation, year, deadline)
+        calculation_id, result = calculated.calculation_id, calculated.household
     if not isinstance(result, dict):
         raise CalculationError("The UK service returned incomplete results.")
     output = {"status": "ok", "result": result}
     if accounting_version == 1:
-        output["accounting"] = reconcile_uk_result(
-            situation, result, requested, year, count
-        )
+        try:
+            output["accounting"] = reconcile_uk_result(
+                situation, result, requested, year, count
+            )
+        except CalculationError as error:
+            if calculation_id is not None:
+                # Its job's warnings in API v2's records say which values
+                # could not be calculated.
+                LOGGER.error(
+                    "UK household calculation %s succeeded, but its result "
+                    "could not be used: %s",
+                    calculation_id,
+                    error,
+                )
+            raise
     return output
