@@ -644,6 +644,8 @@ def test_refused_read_is_logged_with_its_id(
     assert str(raised.value) == expected_message
     assert CALCULATION_ID in caplog.text
     assert str(status_code) in caplog.text
+    if status_code == 401:
+        assert CLIENT_ID in caplog.text
     assert len(api_v2.submissions) == 1
 
 
@@ -785,3 +787,66 @@ def test_website_route_unanswered_at_the_time_limit_took_too_long(api_v2, clock)
     assert str(raised.value) == TIME_LIMIT_MESSAGE
     [website_call] = api_v2.submissions
     assert website_call["url"] == WEBSITE_URL
+
+
+def website_calculated_answer():
+    """www.policyengine.org's answer for uk_household(), as /calculate gives it."""
+    calculated_household = uk_household()
+    calculated_household["households"]["home"]["household_net_income"]["2026"] = (
+        CALCULATED_NET_INCOME
+    )
+    calculated_household["benunits"]["family"]["universal_credit"]["2026"] = 0
+    return json_answer(
+        200,
+        {"status": "ok", "message": None, "result": calculated_household},
+        "POST",
+        WEBSITE_URL,
+    )
+
+
+def website_rate_limit_answer(headers=None):
+    """The website firewall's answer over its limit: text, no Retry-After."""
+    return httpx.Response(
+        429,
+        text="Too Many Requests",
+        headers=headers,
+        request=httpx.Request("POST", WEBSITE_URL),
+    )
+
+
+@pytest.mark.parametrize(
+    ("rate_limit_answer", "expected_wait_seconds"),
+    [
+        (website_rate_limit_answer(), 60),
+        (website_rate_limit_answer({"Retry-After": "5"}), 5),
+        (website_rate_limit_answer({"Retry-After": "0"}), 2),
+    ],
+    ids=["firewall", "retry-after", "retry-after-zero"],
+)
+def test_website_route_is_posted_again_after_its_rate_limit(
+    api_v2, clock, rate_limit_answer, expected_wait_seconds
+):
+    """The firewall answers 429 before the route runs, so nothing was calculated."""
+    api_v2.submission_answers = [rate_limit_answer, website_calculated_answer()]
+
+    response = calculate_uk_household(uk_household(), 1)
+
+    first_post, second_post = api_v2.submissions
+    assert second_post["url"] == WEBSITE_URL
+    assert second_post["at"] - first_post["at"] == pytest.approx(expected_wait_seconds)
+    assert response["accounting"]["series"]["household_net_income"] == [28000]
+
+
+def test_website_rate_limit_near_the_time_limit_is_unavailable(api_v2, clock):
+    def rate_limit_60_seconds_in():
+        clock.monotonic_seconds = STARTING_MONOTONIC_SECONDS + 60
+        return website_rate_limit_answer()
+
+    api_v2.submission_answers = [rate_limit_60_seconds_in]
+
+    with pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == UNAVAILABLE_MESSAGE
+    assert len(api_v2.submissions) == 1
+    assert clock.sleeps == []
