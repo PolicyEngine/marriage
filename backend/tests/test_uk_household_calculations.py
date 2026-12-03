@@ -25,6 +25,7 @@ from backend.uk import calculate_uk_household
 API_URL = "https://public-api.example.test"
 SUBMISSION_URL = f"{API_URL}/v2/household-calculations"
 CALCULATION_ID = "3f2b0c9e-5d1a-4c55-9a51-0e6f1b2c7d84"
+OTHER_CALCULATION_ID = "9a0c4e1d-7b2f-4f3a-8c6d-5e4f3a2b1c0d"
 READ_URL = f"{SUBMISSION_URL}/{CALCULATION_ID}"
 WEBSITE_URL = "https://www.policyengine.org/api/household/calculate"
 CLIENT_ID = "client-for-these-tests"
@@ -531,6 +532,44 @@ def test_read_is_retried_after_a_brief_outage(credentials, api_v2, clock, first_
     assert response["status"] == "ok"
 
 
+def test_stalled_read_is_given_up_after_30_seconds_and_read_again(
+    credentials, api_v2, clock
+):
+    def stall_until_the_read_times_out():
+        clock.monotonic_seconds += api_v2.reads[-1]["timeout"]
+        raise httpx.ReadTimeout("Timed out while reading")
+
+    api_v2.read_answers = [stall_until_the_read_times_out, "succeeded"]
+
+    response = calculate_uk_household(uk_household(), 1)
+
+    first_read, second_read = api_v2.reads
+    assert first_read["timeout"] == pytest.approx(30)
+    assert second_read["at"] - first_read["at"] == pytest.approx(30 + 2)
+    assert response["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "failed_read",
+    [
+        httpx.ConnectError("Connection refused"),
+        api_v2_error_answer(503, "GET", READ_URL),
+    ],
+    ids=["connection-refused", "503"],
+)
+def test_reads_failing_until_the_time_limit_took_too_long(
+    credentials, api_v2, clock, failed_read
+):
+    api_v2.read_answers = [failed_read] * 200
+
+    with pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == TIME_LIMIT_MESSAGE
+    assert api_v2.reads[-1]["at"] == pytest.approx(STARTING_MONOTONIC_SECONDS + 110)
+    assert len(api_v2.reads) < 100
+
+
 def test_read_waits_out_retry_after(credentials, api_v2, clock):
     api_v2.read_answers = [
         json_answer(
@@ -655,9 +694,16 @@ def test_unreadable_acceptance_is_not_read(credentials, api_v2, acceptance):
         read_answer_with_item(status=["running"]),
         read_answer_with_item(status={"value": "running"}),
         read_answer_with_item(status="succeeded", result={"household": None}),
+        read_answer_with_item(calculation_id=OTHER_CALCULATION_ID, status="running"),
         httpx.DecodingError("Error -3 while decompressing data"),
     ],
-    ids=["list-status", "object-status", "no-household", "broken-encoding"],
+    ids=[
+        "list-status",
+        "object-status",
+        "no-household",
+        "another-calculation",
+        "broken-encoding",
+    ],
 )
 def test_unreadable_read_is_logged_with_its_id(
     credentials, api_v2, caplog, unreadable_read
@@ -668,6 +714,32 @@ def test_unreadable_read_is_logged_with_its_id(
         calculate_uk_household(uk_household(), 1)
 
     assert str(raised.value) == UNAVAILABLE_MESSAGE
+    assert CALCULATION_ID in caplog.text
+    assert len(api_v2.submissions) == 1
+
+
+def test_incomplete_result_is_logged_with_its_calculation_id(
+    credentials, api_v2, caplog
+):
+    """The simulation service writes null for a value whose calculation raised."""
+    api_v2.read_answers = [
+        read_answer_with_item(
+            status="succeeded",
+            result={
+                "household": {
+                    "people": {"you": {"age": {"2026": 35}}},
+                    "benunits": {"family": {"universal_credit": {"2026": None}}},
+                    "households": {"home": {"household_net_income": {"2026": None}}},
+                },
+                "warnings": ["universal_credit could not be calculated"],
+            },
+        )
+    ]
+
+    with caplog.at_level(logging.INFO), pytest.raises(CalculationError) as raised:
+        calculate_uk_household(uk_household(), 1)
+
+    assert str(raised.value) == "The UK service returned incomplete results."
     assert CALCULATION_ID in caplog.text
     assert len(api_v2.submissions) == 1
 
