@@ -1,7 +1,13 @@
-"""UK v1 model adapter with the calculator's existing rent accounting.
+"""UK household calculations, with the calculator's existing rent accounting.
 
-The public PolicyEngine API still performs UK policy calculations. Only the
-calculator's household-cost reconciliation moves here from the browser.
+The UK model runs outside this backend. With this backend's credential (the
+five POLICYENGINE_API_* settings, backend/public_api.py), each UK household is
+calculated on API v2: it is submitted to /v2/household-calculations on API v1's
+service and read until the calculation finishes
+(backend/household_calculation_client.py). Without the settings, as in local
+runs and the manual live UK workflow, it is posted to www.policyengine.org's
+household calculation route, which adds the website's own credential. Only the
+calculator's household-cost reconciliation happens here.
 """
 
 import json
@@ -10,11 +16,25 @@ import math
 import re
 import time
 from copy import deepcopy
+from typing import Any
 
 import httpx
 
-from backend.public_api import PRODUCTION_API_URL, public_api_tokens
-from backend.public_api_token import PublicApiSettingsError, PublicApiTokenError
+from backend.household_calculation_client import (
+    CalculatedHousehold,
+    HouseholdCalculationError,
+    HouseholdCalculationFailed,
+    HouseholdCalculationRefused,
+    HouseholdCalculationTimedOut,
+    calculate_household,
+    request_timeout,
+)
+from backend.public_api import public_api_tokens
+from backend.public_api_token import (
+    PublicApiSettingsError,
+    PublicApiTokenError,
+    PublicApiTokenProvider,
+)
 from backend.simulation import (
     MAX_AMOUNT,
     MAX_AXIS_COUNT,
@@ -28,10 +48,27 @@ from backend.simulation import (
 )
 
 LOGGER = logging.getLogger(__name__)
-UK_CALCULATE_PATH = "/uk/calculate"
-# Less any time spent getting a token. httpx applies it to each connection and
-# read, so it does not limit the whole request (see backend/README.md).
-UK_API_TIMEOUT_SECONDS = 110
+WEBSITE_HOUSEHOLD_CALCULATION_URL = (
+    "https://www.policyengine.org/api/household/calculate"
+)
+# Seconds from the start of a request, the token request included, after which
+# a UK calculation is given up: nothing is submitted or retried after it,
+# though a calculation accepted at the limit is still read once. Each request
+# is given the time left (at least one second), which httpx applies to each
+# connection and each read separately, so one in progress can end a little
+# later. It leaves time within the Modal function's 120-second timeout and the
+# page's own 120-second limit (see backend/README.md).
+UK_CALCULATION_TIME_LIMIT_SECONDS = 110
+# www.policyengine.org's firewall allows 30 household calculations a minute
+# from one IP address, counted in fixed 60-second windows, and over that
+# answers 429 without Retry-After before the route runs. So a 429 is posted
+# again once the window has ended, or after the Retry-After an answer gives.
+WEBSITE_RATE_LIMIT_WAIT_SECONDS = 60
+MINIMUM_WEBSITE_RETRY_WAIT_SECONDS = 2
+UNAVAILABLE_MESSAGE = "The UK calculation service is unavailable. Try again."
+NOT_COMPLETED_MESSAGE = "The UK calculation service could not complete the request."
+TIME_LIMIT_MESSAGE = "The UK calculation took too long. Try again."
+UK_PLURALS = ("people", "benunits", "households")
 RENTED_TENURES = {"RENT_PRIVATELY", "RENT_FROM_COUNCIL", "RENT_FROM_HA"}
 
 
@@ -154,45 +191,162 @@ def reconcile_uk_result(household, result, requested, year, count):
     }
 
 
-def post_to_public_api(situation):
-    """Posts a UK household to the Public API, with this backend's token if set.
+def api_v2_request_body(situation: dict[str, Any], year: str) -> dict[str, Any]:
+    """The inline calculation request API v2 takes: plain values for ``year``.
 
-    A 401 is logged and returned like any other answer: a new token would be
-    refused too, so none is requested (backend/public_api_token.py).
+    validate_uk_household has checked that every value is keyed by ``year``,
+    the one year the household names, so each becomes its plain value, and
+    ``null`` asks for the value to be calculated. Groups' ``members`` lists are
+    sent as they are. API v2 takes the axes in the request's own ``axes``
+    field, not inside the household.
     """
-    started = time.monotonic()
+    household = {
+        plural: {
+            name: {
+                variable: (
+                    values
+                    if plural != "people" and variable == "members"
+                    else values[year]
+                )
+                for variable, values in entity.items()
+            }
+            for name, entity in situation[plural].items()
+        }
+        for plural in UK_PLURALS
+    }
+    request_body = {"country_id": "uk", "year": int(year), "household": household}
+    if situation.get("axes"):
+        request_body["axes"] = situation["axes"]
+    return request_body
+
+
+def _api_v2_credential() -> tuple[PublicApiTokenProvider | None, dict[str, str]]:
+    """This backend's token provider and the headers that carry its token.
+
+    Returns (None, {}) without the five settings, outside Modal.
+    """
     try:
         tokens = public_api_tokens()
-        api_url, headers = PRODUCTION_API_URL, {}
-        if tokens is not None:
-            api_url = tokens.settings.api_url
-            headers["Authorization"] = f"Bearer {tokens.access_token()}"
+        if tokens is None:
+            return None, {}
+        return tokens, {"Authorization": f"Bearer {tokens.access_token()}"}
     except PublicApiSettingsError as error:
-        LOGGER.error("The Public API settings are missing or unusable. %s", error)
+        LOGGER.error("The API v1 settings are missing or unusable. %s", error)
         raise CalculationError(
             "The UK calculation service is not configured."
         ) from None
     except PublicApiTokenError as error:
-        LOGGER.error("No Public API token for a UK calculation: %s", error)
-        raise CalculationError(
-            "The UK calculation service is unavailable. Try again."
-        ) from None
-    elapsed_seconds = time.monotonic() - started
-    response = httpx.post(
-        f"{api_url}{UK_CALCULATE_PATH}",
-        json={"household": situation},
-        headers=headers,
-        timeout=max(UK_API_TIMEOUT_SECONDS - elapsed_seconds, 1.0),
-        follow_redirects=False,
-    )
-    if response.status_code == 401 and tokens is not None:
-        LOGGER.error(
-            "The Public API refused client %s with HTTP 401. Check that the "
-            "client is on its PUBLIC_API_SERVER_CLIENT_IDS and that its tenant and "
-            "audience match; no new token is requested.",
-            tokens.settings.client_id,
+        LOGGER.error("No API v1 token for a UK calculation: %s", error)
+        raise CalculationError(UNAVAILABLE_MESSAGE) from None
+
+
+def calculate_on_api_v2(
+    tokens: PublicApiTokenProvider,
+    headers: dict[str, str],
+    situation: dict[str, Any],
+    year: str,
+    deadline: float,
+) -> CalculatedHousehold:
+    """Returns the calculation's ID and the household API v2 calculated, its
+    values keyed by ``year``.
+
+    API v2 puts each plain value it is sent under the request's year, so the
+    household comes back in the form /calculate answered for this backend's
+    year-keyed values. A 401 is logged and returned like any other refusal: a
+    new token would be refused too, so none is requested
+    (backend/public_api_token.py).
+
+    API v2's error messages are not logged: they can quote the household's
+    input values, which this backend does not log. The calculation's ID finds
+    its job, and the message with it, in API v2's records.
+    """
+    try:
+        return calculate_household(
+            tokens.settings.api_url,
+            headers,
+            api_v2_request_body(situation, year),
+            deadline,
         )
-    return response
+    except HouseholdCalculationRefused as error:
+        if error.status_code == 401:
+            LOGGER.error(
+                "%s API v1's service refused client %s. Check that the client is "
+                "on its PUBLIC_API_SERVER_CLIENT_IDS and that its tenant and "
+                "audience match; no new token is requested.",
+                error,
+                tokens.settings.client_id,
+            )
+            raise CalculationError(UNAVAILABLE_MESSAGE) from error
+        LOGGER.error("%s", error)
+        if 400 <= error.status_code < 500 and error.status_code != 429:
+            raise CalculationError(NOT_COMPLETED_MESSAGE) from error
+        raise CalculationError(UNAVAILABLE_MESSAGE) from error
+    except HouseholdCalculationFailed as error:
+        LOGGER.error(
+            "UK household calculation %s failed with code %s.",
+            error.calculation_id,
+            error.code,
+        )
+        raise CalculationError(NOT_COMPLETED_MESSAGE) from error
+    except HouseholdCalculationTimedOut as error:
+        LOGGER.error(
+            "%s It did not finish within %s seconds of the request's start.",
+            error,
+            UK_CALCULATION_TIME_LIMIT_SECONDS,
+        )
+        raise CalculationError(TIME_LIMIT_MESSAGE) from error
+    except HouseholdCalculationError as error:
+        LOGGER.error("A UK household calculation gave no result: %s", error)
+        raise CalculationError(UNAVAILABLE_MESSAGE) from error
+
+
+def _website_retry_wait_seconds(response: httpx.Response) -> float:
+    """Retry-After in whole seconds (at least 2), or the firewall's window."""
+    retry_after = response.headers.get("Retry-After", "").strip()
+    if re.fullmatch(r"[0-9]{1,4}", retry_after):
+        return max(int(retry_after), MINIMUM_WEBSITE_RETRY_WAIT_SECONDS)
+    return WEBSITE_RATE_LIMIT_WAIT_SECONDS
+
+
+def calculate_through_website(situation: dict[str, Any], deadline: float) -> Any:
+    """Returns the household www.policyengine.org's route calculated.
+
+    The route takes /calculate's household, axes included, and answers as
+    /calculate does: {status, message, result}. A 429 is posted again after
+    its wait when that leaves time before ``deadline``.
+    """
+    while True:
+        try:
+            response = httpx.post(
+                WEBSITE_HOUSEHOLD_CALCULATION_URL,
+                json={"country": "uk", "household": situation},
+                timeout=request_timeout(deadline),
+                follow_redirects=False,
+            )
+            if response.status_code == 429:
+                wait_seconds = _website_retry_wait_seconds(response)
+                if time.monotonic() + wait_seconds < deadline:
+                    LOGGER.warning(
+                        "www.policyengine.org's household calculation route "
+                        "answered 429; posting again in %s seconds.",
+                        wait_seconds,
+                    )
+                    time.sleep(wait_seconds)
+                    continue
+            response.raise_for_status()
+            data = response.json()
+        except httpx.HTTPError as error:
+            # The request had the time left, so failing at the deadline means
+            # the time limit was reached.
+            if time.monotonic() >= deadline:
+                raise CalculationError(TIME_LIMIT_MESSAGE) from error
+            raise CalculationError(UNAVAILABLE_MESSAGE) from error
+        except ValueError as error:
+            raise CalculationError(UNAVAILABLE_MESSAGE) from error
+        break
+    if not isinstance(data, dict) or data.get("status") == "error":
+        raise CalculationError(NOT_COMPLETED_MESSAGE)
+    return data.get("result", data)
 
 
 def calculate_uk_household(household, accounting_version=None):
@@ -208,24 +362,31 @@ def calculate_uk_household(household, accounting_version=None):
         name = next(iter(situation["households"]))
         situation["households"][name]["household_net_income"] = {year: None}
         requested.append(("households", name, "household_net_income", year))
-    try:
-        response = post_to_public_api(situation)
-        response.raise_for_status()
-        data = response.json()
-    except (httpx.HTTPError, ValueError) as error:
-        raise CalculationError(
-            "The UK calculation service is unavailable. Try again."
-        ) from error
-    if not isinstance(data, dict) or data.get("status") == "error":
-        raise CalculationError(
-            "The UK calculation service could not complete the request."
-        )
-    result = data.get("result", data)
+    deadline = time.monotonic() + UK_CALCULATION_TIME_LIMIT_SECONDS
+    tokens, headers = _api_v2_credential()
+    calculation_id = None
+    if tokens is None:
+        result = calculate_through_website(situation, deadline)
+    else:
+        calculated = calculate_on_api_v2(tokens, headers, situation, year, deadline)
+        calculation_id, result = calculated.calculation_id, calculated.household
     if not isinstance(result, dict):
         raise CalculationError("The UK service returned incomplete results.")
     output = {"status": "ok", "result": result}
     if accounting_version == 1:
-        output["accounting"] = reconcile_uk_result(
-            situation, result, requested, year, count
-        )
+        try:
+            output["accounting"] = reconcile_uk_result(
+                situation, result, requested, year, count
+            )
+        except CalculationError as error:
+            if calculation_id is not None:
+                # Its job's warnings in API v2's records say which values
+                # could not be calculated.
+                LOGGER.error(
+                    "UK household calculation %s succeeded, but its result "
+                    "could not be used: %s",
+                    calculation_id,
+                    error,
+                )
+            raise
     return output

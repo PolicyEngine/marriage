@@ -43,7 +43,10 @@ def mock_model(monkeypatch, source, net=40000, benefit=5000):
     result["benunits"]["family"]["universal_credit"]["2026"] = benefit
 
     def post(url, **kwargs):
-        assert url == "https://api.policyengine.org/uk/calculate"
+        # Without the POLICYENGINE_API_* settings, the household goes to
+        # www.policyengine.org's household calculation route.
+        assert url == "https://www.policyengine.org/api/household/calculate"
+        assert kwargs["json"]["country"] == "uk"
         assert kwargs["follow_redirects"] is False
         return httpx.Response(
             200,

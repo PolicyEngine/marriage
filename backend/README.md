@@ -4,8 +4,9 @@ This app-owned service runs `policyengine-us==1.824.1`, verified against the
 [PyPI release](https://pypi.org/project/policyengine-us/1.824.1/) on September 8,
 2026. The model and transitive dependencies are pinned by `uv.lock`. The public
 v1 API's older model does not yet expose the same nationwide childcare programs
-and current Head Start household treatment. UK calculations use the public v1
-model through this service's fixed upstream proxy.
+and current Head Start household treatment. UK calculations run on PolicyEngine's
+UK model outside this service: on API v2's household calculations in
+production, as `POST /uk/calculate` below describes.
 
 From the repository root:
 
@@ -62,14 +63,37 @@ full payment, `child_care_subsidies` is the recognized spending reduction,
 childcare once, including Vermont's collectible family share.
 
 `POST /uk/calculate` accepts `household` and optional `accounting_version: 1`.
-It sends the UK entity shape to the Public API's `/uk/calculate`
-(`https://api.policyengine.org` unless `POLICYENGINE_API_URL` names another)
-with this backend's own credential (see below) and a 110-second upstream
-timeout, less any time spent getting a token. Its versioned series subtracts entered rent from
-net income only for renters, exposes that deduction as `rent_deducted`, and
-aliases the result as `financial_resources` and `combined_resources`. This
-preserves the calculator's existing UK rent treatment; the proxy applies no
-new policy rules. Original upstream model results remain in `result`.
+With this backend's own credential (see below), it submits the household to
+API v2's `POST /v2/household-calculations` on API v1's service
+(`POLICYENGINE_API_URL`): each value as a plain value for the household's one
+year (`null` for a value to calculate), and the axes in the request's own
+`axes` field. It then reads `GET /v2/household-calculations/{id}` until the
+calculation succeeds or fails (`household_calculation_client.py`): every second
+for the first 10 seconds after the submission is accepted, when a warm
+calculation usually finishes, then every 2 seconds, as policyengine-app-v2's
+helper does. API v2 saves no household or policy record for these
+calculations, but keeps the household it was sent and the result with the
+calculation's job. The request has 110 seconds from its start, token request included, which leaves
+time within the Modal function's 120-second timeout and the page's own
+120-second limit; a calculation that has not finished by then is answered with
+a 500. Each request to API v1's service is given the time left, at least 1
+second, and at most 30 seconds for a read, as in policyengine-app-v2's helper;
+httpx applies that to each connection and each read separately, so a request
+in progress can end a little after the limit. A submission is sent
+again only when no calculation can exist: a connection that failed before the
+request was sent, or API v2's own 503. Reads are retried after 429, 502, 503,
+504, a refused or broken connection or a timeout, 2 seconds later or after
+Retry-After when that is longer. Each failure after the submission is logged
+with the calculation's ID, including a succeeded calculation whose result lacks
+a value the accounting needs. API v2's error messages are not logged, since they
+can quote the household's input values.
+
+The calculated household comes back with each value keyed by the year, as
+`/calculate` answered it, and stays in `result`. The versioned series subtracts
+entered rent from net income only for renters, exposes that deduction as
+`rent_deducted`, and aliases the result as `financial_resources` and
+`combined_resources`. This preserves the calculator's existing UK rent
+treatment; the backend applies no new policy rules.
 
 Send `ccdf_participation_filter: true` when a funded childcare slot is available.
 The filter immediately returns for households outside Vermont. Vermont's
@@ -100,10 +124,11 @@ Requests support one household, at most 12 people, 512 requested outputs, one
 year from 2022 through 2035, and at most two axes of 33 points each. The JSON body
 limit is 256 KiB. The service neither stores nor logs household inputs.
 
-## Public API credential
+## API v1 credential
 
-The UK proxy sends this backend's own Auth0 client-credentials token to the
-Public API in `Authorization: Bearer`. The Modal secret
+The UK adapter sends this backend's own Auth0 client-credentials token to API
+v1's service in `Authorization: Bearer`, with each submission and each read.
+API v1's service serves API v2's `/v2/` routes too. The Modal secret
 `marriage-household-api-policyengine-api` (workspace `policyengine`) provides
 five variables at run time:
 
@@ -126,17 +151,25 @@ time are stored.
 
 A token request that Auth0 refuses, redirects, breaks off or answers without a
 token, or that times out, returns the usual 500 "unavailable" error and sends
-nothing to the Public API. The 10-second token timeout and the 110-second
-upstream timeout apply to each connection and each read, not to the whole
-request.
-A 401 from the Public API is logged with the client ID and is never answered
-with a new token, which would be refused too; check that the client is on the
-Public API's `PUBLIC_API_SERVER_CLIENT_IDS` and that its tenant and audience
-match. Neither the client secret nor the token is logged.
+nothing to API v1's service. The 10-second token timeout applies to each
+connection and each read of the token request; the 110-second limit counts from
+the start of the UK request, so the token request's time comes out of it.
+A 401 from API v1's service is logged with the client ID and is never answered
+with a new token, which would be refused too; check that the client is on API
+v1's `PUBLIC_API_SERVER_CLIENT_IDS` and that its tenant and audience match.
+Neither the client secret nor the token is logged.
 
 Outside Modal, without any of the five variables, as in local runs and the
-manual live UK workflow, the proxy calls `https://api.policyengine.org`
-without a credential, which the Public API serves until it requires one.
+manual live UK workflow, the adapter posts each UK household to
+www.policyengine.org's household calculation route (`POST
+/api/household/calculate`, in policyengine-app-v2's website) as
+`{"country": "uk", "household": ...}`. That route needs no credential from its
+caller, adds the website's own, and answers as `/calculate` does. It has the
+same 110 seconds. The website's firewall allows 30 household calculations a
+minute from one IP address, counted in fixed 60-second windows, and answers 429
+without `Retry-After` over that. The adapter then waits 60 seconds, or for a
+`Retry-After` the answer gives (at least 2 seconds), and posts again, unless the
+wait would reach the 110-second limit.
 Inside a Modal container the five are required, so empty values in the secret
 fail every UK request instead of silently dropping the credential. Setting
 only some of them is refused everywhere, and so is a `POLICYENGINE_API_URL`
@@ -149,8 +182,8 @@ before it expires, clear the Dict
 (`modal dict clear marriage-household-api-public-api-token`) and redeploy.
 
 Don't run `modal serve` on this app. It attaches the same production secret
-and token Dict, so code under development would call the production Public API
-with the production client. No staging client exists for this backend.
+and token Dict, so code under development would call production API v1's
+service with the production client. No staging client exists for this backend.
 
 ## Deployment
 

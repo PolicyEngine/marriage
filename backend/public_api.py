@@ -1,19 +1,20 @@
-"""This backend's own credential for the PolicyEngine Public API.
+"""This backend's own credential for API v1's service.
 
-The UK adapter (backend/uk.py) posts to the Public API's /uk/calculate. On
+The UK adapter (backend/uk.py) submits households to API v2's
+/v2/household-calculations on API v1's service and reads the calculations. On
 Modal, the secret "marriage-household-api-policyengine-api" provides the five
-POLICYENGINE_API_* settings that backend/public_api_token.py reads: the Public
-API's address and this backend's Auth0 client in the Public API's own tenant.
-Each request then carries that client's token in Authorization. Containers
-share the token through the Modal Dict "marriage-household-api-public-api-token",
-so the deployment asks Auth0 for about one token a day, not one per container.
+POLICYENGINE_API_* settings that backend/public_api_token.py reads: API v1's
+service address and this backend's Auth0 client in API v1's own tenant. Each
+request then carries that client's token in Authorization. Containers share the
+token through the Modal Dict "marriage-household-api-public-api-token", so the
+deployment asks Auth0 for about one token a day, not one per container.
 
 Outside Modal, with none of the five settings (local runs and the manual
-"Live UK integration checks" workflow), requests go to
-https://api.policyengine.org without a credential, as before; the Public API
-serves them until it requires one. Inside a Modal container the settings are
-required, and a partial set is refused everywhere, so a broken secret cannot
-pass for "no credential".
+"Live UK integration checks" workflow), the UK adapter posts households to
+www.policyengine.org's household calculation route instead, which adds the
+website's own credential. Inside a Modal container the settings are required,
+and a partial set is refused everywhere, so a broken secret cannot pass for
+"no credential".
 
 Settings and tokens are read when a request needs them, never at import or in
 the Modal memory-snapshot step, so no token is stored in a snapshot.
@@ -35,7 +36,6 @@ from backend.public_api_token import (
     SharedTokenStore,
 )
 
-PRODUCTION_API_URL = "https://api.policyengine.org"
 TOKEN_STORE_NAME = "marriage-household-api-public-api-token"
 
 _token_providers: dict[PublicApiSettings, PublicApiTokenProvider] = {}

@@ -6,7 +6,8 @@
  * that is internally inconsistent, or a field that behaves correctly alone but
  * is dropped once another is set.
  *
- * These run real combinations against api.policyengine.org and check identities
+ * These run real combinations through the local backend, which posts to
+ * www.policyengine.org's household calculation route, and check identities
  * that must hold whatever the parameters are, so uprating cannot break them:
  *
  *   1. The benefit lines we display sum to the benefits aggregate.
