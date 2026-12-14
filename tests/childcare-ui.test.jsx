@@ -198,6 +198,10 @@ it("keeps paid costs, county, and work hours visible and preserved without a fun
   expect(screen.getByRole("combobox", { name: "Childcare county" }).textContent).toBe(metadata.counties.CA[0].label);
   expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("10000");
   expect(screen.queryByLabelText("Partner’s work hours / week")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Child 1 provider type" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Assume a funded childcare slot" }));
+  expect(screen.getByRole("combobox", { name: "Child 1 provider type" }).textContent).toBe(metadata.states.CA.providers[0].options[0].label);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Assume a funded childcare slot" }));
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   expect(onCalculate.mock.calls[0][0]).toMatchObject({
     ccdfSlotAvailable: false, childcareCounty: baseData.childcareCounty,

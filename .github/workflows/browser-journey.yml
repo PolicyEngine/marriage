@@ -1,0 +1,48 @@
+name: Household journey browser checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Optional deployed calculator URL; omit to test this checkout's production build"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-journey-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BROWSER_TARGET_URL: ${{ inputs.target_url || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.12"
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium on the hosted Linux runner
+        run: bunx playwright install --with-deps chromium
+      - name: Build this checkout
+        if: ${{ !inputs.target_url }}
+        run: bun run build
+      - name: Exercise desktop and mobile journeys with synthetic API responses
+        run: bun run test:browser
+      - name: Upload screenshots and browser traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: household-journey-browser-${{ github.run_id }}
+          path: output/playwright
+          if-no-files-found: error
+          retention-days: 14

@@ -122,6 +122,18 @@ it.each([
   expect(screen.getByRole("textbox", { name: "Your partner income" }).value).toBe("10,000");
 });
 
+it("renders shared review rows with native edit buttons inside list items", async () => {
+  await sharedResults();
+  const household = within(summary());
+  const button = household.getByRole("button", { name: "Edit household", exact: true });
+  expect(button.tagName).toBe("BUTTON");
+  expect(button.getAttribute("role")).toBeNull();
+  expect(button.parentElement.getAttribute("role")).toBe("listitem");
+  expect(button.textContent).toContain("15,000");
+  expect(button.textContent).toContain("Edit");
+  expect(document.getElementById(button.getAttribute("aria-describedby")).textContent).toContain("15,000");
+});
+
 it("uses a country-only UK link for setup with fiscal-year labels", () => {
   window.history.replaceState(null, "", "#country=uk");
   render(<MarriageApp initialCountry="us" />);
@@ -281,4 +293,30 @@ it("retains the submitted household after a failed setup calculation and retries
   expect(getCategorizedPrograms.mock.calls[1].slice(0, 12)).toEqual(first.slice(0, 12));
   expect(getCategorizedPrograms.mock.calls[1][12].signal).not.toBe(first[12].signal);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(["Cancel", "Escape"])("discards the entire household edit on %s from the childcare follow-up", async (dismissal) => {
+  await sharedResults("#country=us&region=CA&head=15000&spouse=10000&c=3:0&year=2026&living=cohabiting");
+  const hash = window.location.hash;
+  const saved = summary().textContent;
+  const dialog = await edit();
+  changeInput("Child 1 age", "4");
+  next();
+  changeInput("Child 1 annual childcare price ($)", "2400");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+  expect(screen.getByLabelText("Child 1 age").value).toBe("4");
+  next();
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("2400");
+  if (dismissal === "Cancel") fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  else fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit household" })));
+  expect(summary().textContent).toBe(saved);
+  expect(window.location.hash).toBe(hash);
+  expect(getCategorizedPrograms).toHaveBeenCalledOnce();
+  await edit();
+  expect(screen.getByLabelText("Child 1 age").value).toBe("3");
+  changeInput("Child 1 age", "4");
+  next();
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("0");
 });

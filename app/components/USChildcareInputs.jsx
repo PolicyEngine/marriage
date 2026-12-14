@@ -84,7 +84,7 @@ export default function USChildcareInputs({
   const counties = childcareCounties(regionCode);
   const providers = childcareMetadata.states[state]?.providers || [];
   const paidCare = childEntries.some((child) => Number(child.childcareCost) > 0);
-  const showAssistance = !hideChildcare && (!progressive || paidCare || Boolean(childcareCounty));
+  const showAssistance = !hideChildcare && (!progressive || paidCare || Boolean(childcareCounty) || !childEntries.length);
   const providerLabel = (index) => state === "AR" ? "Care type" : `Provider type${providers.length > 1 ? ` ${index + 1}` : ""}`;
   return (
     <div className="sf-group sf-us-childcare">
@@ -101,9 +101,9 @@ export default function USChildcareInputs({
       </>}
       {showAssistance && <Toggle label="Assume a funded childcare slot" checked={ccdfSlotAvailable} onChange={onCcdfSlotAvailableChange} />}
       {showAssistance && <p className="sf-input-note">Assumes a funded place is available if you otherwise qualify for childcare assistance, rather than being on a waiting list. Without a funded slot, you still pay the childcare costs entered.</p>}
-      {!hideChildcare && (childEntries.length > 0 || childcareCounty) && (
+      {!hideChildcare && (
         <div className="sf-childcare-fields">
-          {showAssistance && (childEntries.length > 0 || childcareCounty) && <div className="sf-field">
+          {showAssistance && <div className="sf-field">
             <label htmlFor="childcare-county">County</label>
             <FormSelect id="childcare-county" label="Childcare county"
               value={childcareCounty || "__choose__"}
@@ -134,7 +134,7 @@ export default function USChildcareInputs({
                 <NumberField id={`childcare-month-days-${index}`} label={`Child ${index + 1} care days / month`} max="31" step="1"
                   value={child.childcareDaysPerMonth ?? 22} onChange={(value) => updateChild(index, "childcareDaysPerMonth", value)} />
                 <p className="sf-input-note">Monthly attendance defaults to 22 days for year-round care. Adjust it to match your child’s schedule.</p>
-                {providers.map((provider, providerIndex) => (
+                {ccdfSlotAvailable && providers.map((provider, providerIndex) => (
                   <div className="sf-field" key={provider.variable}>
                     <label htmlFor={`childcare-provider-${index}-${provider.variable}`}>{providerLabel(providerIndex)}</label>
                     <FormSelect id={`childcare-provider-${index}-${provider.variable}`}

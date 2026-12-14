@@ -23,6 +23,19 @@ For a focused frontend check, pass test paths to the same local runner:
 bun run test:ci tests/request-recovery.test.jsx tests/api.test.js
 ```
 
+## Hosted browser checks
+
+The **Household journey browser checks** workflow builds the frontend and runs
+Chromium on a hosted Linux runner. It covers navigation, validation, conditional
+US and UK questions, and focus after Save, Cancel, and Escape at desktop and
+mobile widths. Screenshots and failure traces accompany each run.
+
+The browser suite intercepts calculation requests with a committed synthetic
+accounting fixture. It checks UI behavior and request inputs without contacting
+a production model. Use the pinned-runtime checks above for calculation accuracy.
+A manual run accepts a deployed `target_url`; see the [browser test
+instructions](../e2e/README.md) for route and response details.
+
 ## Optional UK integration checks
 
 `bun run test:live:uk` starts the current checkout's backend and runs the UK
@@ -33,8 +46,9 @@ workflow (the production client in [the backend README](../backend/README.md)
 is for the Modal app only), so the local backend posts each UK household to
 www.policyengine.org's household calculation route, which adds the website's
 own credential.
-They run separately from standard CI. To run them in GitHub Actions, dispatch
-the separate **Live UK integration checks** workflow.
+
+To run these tests in GitHub Actions, dispatch the **Live UK integration
+checks** workflow. It runs separately from standard CI.
 
 The optional suites include the UK API shape, household-input effects, and
 combined-input reconciliation checks. Standard CI retains UK input construction,

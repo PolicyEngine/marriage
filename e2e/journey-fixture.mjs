@@ -1,0 +1,55 @@
+import { readFileSync } from "node:fs";
+
+const metadata = JSON.parse(
+  readFileSync(new URL("../lib/metadata.json", import.meta.url), "utf8"),
+);
+const fixture = JSON.parse(
+  readFileSync(new URL("./fixtures/accounting.json", import.meta.url), "utf8"),
+);
+
+// Both countries post to the calculator backend. UK API v2 runs behind it.
+export const calculationRoute = /\/(us|uk)\/calculate(?:\?.*)?$/;
+
+export function calculationResponse(situation) {
+  const count = (situation.axes || []).reduce(
+    (size, group) => size * group[0].count,
+    1,
+  );
+  const series = {};
+  for (const [plural, entities] of Object.entries(situation)) {
+    if (plural === "axes") continue;
+    for (const entity of Object.values(entities)) {
+      for (const [variable, periods] of Object.entries(entity)) {
+        if (
+          !Array.isArray(periods) &&
+          Object.values(periods || {}).includes(null)
+        ) {
+          series[variable] = Array(count).fill(0);
+        }
+      }
+    }
+  }
+  for (const [variable, value] of Object.entries(fixture.series))
+    series[variable] = Array(count).fill(value);
+  return {
+    model_version: metadata.modelVersion,
+    result: situation,
+    accounting: { version: 1, axis_order: "first_axis_fastest", series },
+  };
+}
+
+export function setupUrl(baseURL, country) {
+  const url = new URL(baseURL);
+  url.hash = "";
+  if (
+    url.hostname === "policyengine.org" ||
+    url.hostname === "www.policyengine.org"
+  ) {
+    url.pathname = `/${country}/marriage`;
+  } else if (url.hostname.endsWith(".vercel.app") && url.pathname === "/") {
+    // At the direct host root the redirect always selects the US.
+    url.pathname = "/us/marriage";
+  }
+  url.searchParams.set("country", country);
+  return url.toString();
+}
