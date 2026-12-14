@@ -1,0 +1,21 @@
+{
+  "description": "Synthetic display values for browser interaction tests only. These are not PolicyEngine estimates.",
+  "series": {
+    "financial_resources": 32000,
+    "healthcare_service_value": 4000,
+    "early_education_service_value": 0,
+    "combined_resources": 36000,
+    "household_net_income": 32000,
+    "household_net_income_including_health_benefits": 36000,
+    "household_market_income": 40000,
+    "household_health_costs": 0,
+    "rent_deducted": 0,
+    "childcare_gross_cost": 0,
+    "childcare_out_of_pocket": 0,
+    "childcare_cost_deducted": 0,
+    "childcare_provider_payment": 0,
+    "childcare_family_share": 0,
+    "head_start_service_value": 0,
+    "early_head_start_service_value": 0
+  }
+}
