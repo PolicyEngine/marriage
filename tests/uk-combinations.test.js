@@ -31,9 +31,9 @@ function sum(dict) {
   return Object.values(dict || {}).reduce((a, b) => a + (Number(b) || 0), 0);
 }
 
-async function couple({ head = 15000, spouse = 15000, children = KIDS, disability = NO_DIS, extras = {} } = {}) {
+async function couple({ region = "ENGLAND", head = 15000, spouse = 15000, children = KIDS, disability = NO_DIS, extras = {} } = {}) {
   return getPrograms(
-    "uk", "ENGLAND", head, disability, spouse, children, YEAR,
+    "uk", region, head, disability, spouse, children, YEAR,
     {}, 35, 35, {}, false, extras,
   );
 }
@@ -55,6 +55,24 @@ async function comparison(opts = {}) {
 // a field that only works in isolation shows up here.
 const COMBINATIONS = [
   { name: "two earners, two children, no extras", opts: {} },
+  {
+    name: "England, children aged 1 and 3 with paid childcare",
+    opts: {
+      head: 25000, spouse: 12000, children: [{ age: 1 }, { age: 3 }],
+      extras: { childcareCosts: 8000 },
+    },
+  },
+  {
+    name: "Wales, children aged 3 and 4 with paid childcare",
+    opts: {
+      region: "WALES", head: 25000, spouse: 12000, children: [{ age: 3 }, { age: 4 }],
+      extras: { childcareCosts: 6000 },
+    },
+  },
+  {
+    name: "Scotland, newborn and no earnings",
+    opts: { region: "SCOTLAND", head: 0, spouse: 0, children: [{ age: 0 }] },
+  },
   {
     name: "single earner, renting privately",
     opts: { head: 25000, spouse: 0, extras: { rent: 12000, tenureType: "RENT_PRIVATELY" } },
