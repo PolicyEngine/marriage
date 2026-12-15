@@ -28,17 +28,30 @@ bun run build                          # production bundle
 Setting `NEXT_PUBLIC_BASE_PATH=""` drops the `/us/marriage` prefix so the dev
 server serves at the root — matches the Oregon Kicker convention.
 
-## US childcare, early education and disability
+## Household journey
 
-US calculations use the app-owned [household backend](backend/README.md), pinned
-to PolicyEngine US 1.824.1. UK policy calculations run on API v2's household
-calculations, through the same backend, which applies the calculator’s rent
-accounting; without the backend's API v1 credential, as in local runs, they go
-through www.policyengine.org's household calculation route
-(see [backend/README.md](backend/README.md)). Set
-`NEXT_PUBLIC_US_API_URL=http://127.0.0.1:8012` to use a local backend for both
+The form uses `policyengine-household-wizard/primitives` for step navigation,
+visited-step tracking, heading and error focus, and editable review rows.
+The marriage calculator owns its US and UK questions, raw-input validation,
+country defaults, and calculation payloads. Section editors retain draft
+answers until Save or Cancel, including conditional childcare follow-ups.
+
+The [hosted browser checks](e2e/README.md) exercise desktop and mobile journeys
+with synthetic API responses. They complement the pinned-engine tests below.
+
+## Calculation services
+
+Both countries use the calculator's [household backend](backend/README.md).
+It runs PolicyEngine US 1.824.1 locally for US households. For UK households,
+it calls API v2 and applies the calculator's rent accounting. Without the
+backend's API v1 credential, local UK requests go through the household
+calculation route on www.policyengine.org.
+
+Set `NEXT_PUBLIC_US_API_URL=http://127.0.0.1:8012` to use a local backend for both
 countries in development. Production defaults to the deployed Modal service and
 rejects responses whose model version differs from the committed metadata.
+
+## US childcare, early education and disability
 
 Paid childcare costs feed into the estimates automatically. The funded-slot
 assumption controls whether an otherwise eligible family receives CCDF; turning
