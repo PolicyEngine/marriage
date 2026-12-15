@@ -47,6 +47,13 @@ function changeInput(name, value) {
   fireEvent.change(field, { target: { value } });
   fireEvent.blur(field);
 }
+async function choose(label, option) {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: option }));
+}
+function progressStep(name) {
+  return within(screen.getByRole("navigation", { name: "Setup progress" })).getByRole("button", { name });
+}
 function summary() {
   return screen.getByRole("region", { name: "Your household" });
 }
@@ -101,6 +108,88 @@ it("retains answers through Back, then replaces setup with results and a househo
   expect(screen.queryByRole("complementary")).toBeNull();
   expect(summary().textContent).toContain("21,000");
   expect(new URLSearchParams(window.location.hash.slice(1)).get("head")).toBe("21000");
+});
+
+it("requires fresh health, housing and finance visits after switching from the UK to the US and back", async () => {
+  render(<MarriageApp initialCountry="uk" />);
+  next();
+  changeInput("You income", "21000");
+  next();
+  fireEvent.click(screen.getByLabelText("You carer"));
+  next();
+  await choose("Tenure", "Rented privately");
+  changeInput("Annual rent", "12000");
+  next();
+  changeInput("Savings", "5000");
+  fireEvent.click(progressStep("Comparison"));
+  await choose("Country", "United States");
+  expect(progressStep("Health and care").disabled).toBe(true);
+  await choose("Country", "United Kingdom");
+  expect(progressStep("Household").disabled).toBe(false);
+  expect(progressStep("Health and care").disabled).toBe(true);
+  fireEvent.click(progressStep("Household"));
+  expect(screen.getByLabelText("You income").value).toBe("21,000");
+  next();
+  expect(screen.getByLabelText("You carer").checked).toBe(false);
+  expect(progressStep("Housing").disabled).toBe(true);
+  next();
+  expect(screen.getByRole("combobox", { name: "Tenure" }).textContent).toBe("Owned outright");
+  expect(screen.getByLabelText("Annual rent").disabled).toBe(true);
+  expect(progressStep("Other income and savings").disabled).toBe(true);
+  next();
+  expect(screen.getByLabelText("Savings").value).toBe("0");
+  expect(getCategorizedPrograms).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Calculate" }));
+  await waitFor(() => expect(getHeatmapData).toHaveBeenCalledOnce());
+  const request = getCategorizedPrograms.mock.calls[0];
+  expect(request.slice(0, 3)).toEqual(["uk", "ENGLAND", 21000]);
+  expect(request[12]).toMatchObject({ carerStatus: { head: false }, tenureType: "OWNED_OUTRIGHT", rent: 0, savings: 0 });
+  expect(getHeatmapData.mock.calls[0][12]).toEqual(request[12]);
+});
+
+it("requires fresh work and childcare visits after switching from the US to the UK and back", async () => {
+  render(<MarriageApp initialCountry="us" />);
+  fireEvent.click(screen.getByRole("radio", { name: /^Living separately/ }));
+  next();
+  fireEvent.click(screen.getByRole("button", { name: "Add child" }));
+  changeInput("Child 1 age", "4");
+  next();
+  fireEvent.click(screen.getByLabelText("You has ESI"));
+  next();
+  changeInput("Your work hours / week", "25");
+  changeInput("Partner’s work hours / week", "0");
+  next();
+  changeInput("Child 1 annual childcare price ($)", "4500");
+  changeInput("Child 1 care hours / day", "6");
+  fireEvent.click(screen.getByLabelText("Assume a funded childcare slot"));
+  fireEvent.click(progressStep("Comparison"));
+  await choose("Country", "United Kingdom");
+  expect(progressStep("Health and care").disabled).toBe(true);
+  await choose("Country", "United States");
+  expect(screen.getByRole("radio", { name: /^Living together/ }).checked).toBe(true);
+  expect(progressStep("Household").disabled).toBe(false);
+  expect(progressStep("Health and care").disabled).toBe(true);
+  fireEvent.click(progressStep("Household"));
+  expect(screen.getByLabelText("Child 1 age").value).toBe("4");
+  next();
+  expect(screen.getByLabelText("You has ESI").checked).toBe(false);
+  expect(progressStep("Work").disabled).toBe(true);
+  next();
+  expect(screen.getByLabelText("Your work hours / week").value).toBe("40");
+  expect(screen.getByLabelText("Partner’s work hours / week").value).toBe("40");
+  expect(progressStep("Childcare").disabled).toBe(true);
+  next();
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("0");
+  expect(getCategorizedPrograms).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Calculate" }));
+  await waitFor(() => expect(getHeatmapData).toHaveBeenCalledOnce());
+  const request = getCategorizedPrograms.mock.calls[0];
+  expect(request.slice(0, 2)).toEqual(["us", "CA"]);
+  expect(request[4]).toMatchObject([{ age: 4, childcareCost: 0, childcareHoursPerDay: 8 }]);
+  expect(request[10].head).toBe(false);
+  expect(request[12]).toMatchObject({ livingArrangement: "cohabiting", childcareWorkHours: { head: 40, spouse: 40 }, ccdfSlotAvailable: true });
+  expect(getHeatmapData.mock.calls[0][2]).toEqual(request[4]);
+  expect(getHeatmapData.mock.calls[0][12]).toEqual(request[12]);
 });
 
 it.each([
@@ -260,6 +349,30 @@ it("saves changed earnings while preserving childcare, disability, and work answ
   expect(saved[12]).toMatchObject({ ccdfSlotAvailable: false, childcareWorkHours: { head: 25, spouse: 30 } });
   expect(summary().textContent).toContain("22,000");
   expect(new URLSearchParams(window.location.hash.slice(1)).get("head")).toBe("22000");
+});
+
+it("asks about childcare before calculating when Edit household replaces a child of the same age", async () => {
+  const care = encodeURIComponent(JSON.stringify([{ childcareCost: 4500 }]));
+  await sharedResults(`#country=us&region=CA&head=15000&spouse=10000&c=5:0&ccdf_slot=0&care=${care}`);
+  expect(getCategorizedPrograms.mock.calls[0][4]).toMatchObject([{ age: 5, childcareCost: 4500 }]);
+  const dialog = await edit();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove child 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add child" }));
+  expect(screen.getByLabelText("Child 1 age").value).toBe("5");
+  next();
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("0");
+  expect(getCategorizedPrograms).toHaveBeenCalledOnce();
+  expect(getHeatmapData).toHaveBeenCalledOnce();
+  changeInput("Child 1 annual childcare price ($)", "2300");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(getHeatmapData).toHaveBeenCalledTimes(2));
+  const children = getCategorizedPrograms.mock.calls[1][4];
+  expect(children).toMatchObject([{ age: 5, childcareCost: 2300 }]);
+  expect(children[0]).not.toHaveProperty("draftId");
+  expect(getHeatmapData.mock.calls[1][2]).toEqual(children);
+  const hash = new URLSearchParams(window.location.hash.slice(1));
+  expect(hash.get("c")).toBe("5:0");
+  expect(JSON.parse(hash.get("care"))[0]).not.toHaveProperty("draftId");
 });
 
 it("opens and saves a relevant detail without exposing or changing other household inputs", async () => {

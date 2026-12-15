@@ -124,7 +124,7 @@ export default function USChildcareInputs({
           )}
           {childEntries.length > 0 && <p className="sf-input-note">Enter annual prices before subsidies for paid care, including paid care outside Head Start hours. Exclude free Head Start and Early Head Start hours and costs.</p>}
           {childEntries.map((child, index) => (
-            <fieldset className="sf-childcare-child" key={index}>
+            <fieldset className="sf-childcare-child" key={child.draftId}>
               <legend>Child {index + 1}</legend>
               <NumberField id={`childcare-cost-${index}`} label={`Child ${index + 1} annual childcare price ($)`}
                 value={child.childcareCost ?? 0} onChange={(value) => updateChild(index, "childcareCost", value)} />

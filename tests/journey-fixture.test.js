@@ -1,10 +1,67 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { calculationResponse, calculationRoute, setupUrl } from "../e2e/journey-fixture.mjs";
+import { calculationResponse, calculationRoute, handleJourneyRoute, setupUrl } from "../e2e/journey-fixture.mjs";
 import { getCategorizedPrograms, getHeatmapData } from "../lib/api";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("stages static and public assets before serving the standalone build for local journeys", async () => {
+  const config = readFileSync(new URL("../playwright.config.mjs", import.meta.url), "utf8");
+  expect(config).toContain("node scripts/stage-standalone.mjs && node .next/standalone/server.js");
+  expect(config).toContain('env: { HOSTNAME: "127.0.0.1", PORT: "3100" }');
+  expect(config).toContain('url: "http://127.0.0.1:3100/us/marriage"');
+  const cpSync = vi.fn();
+  vi.doMock("node:fs", () => ({ cpSync }));
+  try {
+    await import("../scripts/stage-standalone.mjs");
+    expect(cpSync).toHaveBeenCalledWith(".next/static", ".next/standalone/.next/static", { recursive: true });
+    expect(cpSync).toHaveBeenCalledWith("public", ".next/standalone/public", { recursive: true });
+  } finally {
+    vi.doUnmock("node:fs");
+  }
+});
+
+function intercept(url, method = "POST") {
+  const log = { requests: [], blockedPosts: [] };
+  const route = {
+    request: () => ({ url: () => url, method: () => method, postDataJSON: () => ({ household: {} }) }),
+    continue: vi.fn(), abort: vi.fn(), fulfill: vi.fn(),
+  };
+  handleJourneyRoute(route, log);
+  return { route, ...log };
+}
+
+it.each([
+  ["GET", "https://www.googletagmanager.com/gtag/js?id=G-TEST"],
+  ["POST", "https://www.google-analytics.com/g/collect?v=2"],
+  ["POST", "https://region1.google-analytics.com/g/collect"],
+  ["POST", "https://analytics.google.com/g/collect?v=2"],
+  ["POST", "https://www.google.com/g/collect?v=2"],
+  ["POST", "https://stats.g.doubleclick.net/g/collect"],
+])("aborts analytics before forwarding or logging %s %s", (method, url) => {
+  const { route, requests, blockedPosts } = intercept(url, method);
+  expect(route.abort).toHaveBeenCalledOnce();
+  expect(route.continue).not.toHaveBeenCalled();
+  expect(blockedPosts).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+it.each([
+  "https://example.org/api/uk/calculate",
+  "https://www.google.com/other",
+  "https://example-google-analytics.com/g/collect",
+])("aborts and records an unexpected POST to %s", url => {
+  const { route, blockedPosts } = intercept(url);
+  expect(route.abort).toHaveBeenCalledOnce();
+  expect(blockedPosts).toEqual([url]);
+});
+
+it("matches a root calculation path with a query string", () => {
+  const { route, requests } = intercept("https://example.org/uk/calculate?version=2");
+  expect(route.fulfill).toHaveBeenCalledOnce();
+  expect(requests).toEqual([{ country: "uk", household: {} }]);
+});
 
 it("uploads artifacts after a browser pass or failure and skips them if the browser never ran", () => {
   const workflow = readFileSync(new URL("../.github/workflows/browser-journey.yml", import.meta.url), "utf8");

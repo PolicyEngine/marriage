@@ -18,3 +18,10 @@ URL, the workflow builds and serves the reviewed checkout. On policyengine.org,
 the tests visit the actual `/us/marriage` and `/uk/marriage` routes; previews use
 the app's `country` query parameter. Deployed checks exercise that deployment's
 UI with the same synthetic response scope.
+
+The browser context blocks Google Analytics before navigation for both local
+and deployed checks. Only root API paths `/us/calculate` and `/uk/calculate`
+receive fixture responses. A page prefix such as `/us/marriage` is fine. If
+the deployment's API URL has a path prefix such as `/api`, update
+`calculationRoute` in `journey-fixture.mjs` to include it. The guard aborts
+and reports every other non-analytics POST.

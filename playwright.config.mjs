@@ -43,7 +43,8 @@ export default defineConfig({
   webServer: target
     ? undefined
     : {
-        command: "bun run start --hostname 127.0.0.1 --port 3100",
+        command: "node scripts/stage-standalone.mjs && node .next/standalone/server.js",
+        env: { HOSTNAME: "127.0.0.1", PORT: "3100" },
         url: "http://127.0.0.1:3100/us/marriage",
         reuseExistingServer: false,
         timeout: 120_000,

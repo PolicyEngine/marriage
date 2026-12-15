@@ -118,6 +118,26 @@ describe("focused household journey", () => {
     expect(screen.getByRole("heading", { name: "Do any of these apply?" })).toBeTruthy();
   });
 
+  it.each([
+    [1, false],
+    [2, true],
+  ])("keeps the age error with child %i when removing the first child", (invalidChild, remainsInvalid) => {
+    render(<InputForm {...props()} />);
+    next();
+    fireEvent.click(screen.getByRole("button", { name: "Add child" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add child" }));
+    const sibling = screen.getByLabelText("Child 2 age");
+    fireEvent.change(screen.getByLabelText(`Child ${invalidChild} age`), { target: { value: "" } });
+    next();
+    expect(screen.getByRole("alert").textContent).toContain("children 0–18");
+    fireEvent.click(screen.getByRole("button", { name: "Remove child 1" }));
+    expect(screen.getByLabelText("Child 1 age")).toBe(sibling);
+    expect(sibling.value).toBe(remainsInvalid ? "" : "5");
+    expect(sibling.getAttribute("aria-invalid")).toBe(String(remainsInvalid));
+    if (remainsInvalid) expect(screen.getByRole("alert").textContent).toContain("children 0–18");
+    else expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("opens exactly one edit topic, preserves unrelated fields, and lets Cancel bypass validation", () => {
     const formProps = props({ section: "work", onCancel: vi.fn(), initialValues: { headIncome: 18000, headAge: 55, disabilityStatus: { head: true }, children: [{ age: 2 }] } });
     render(<InputForm {...formProps} />);
@@ -329,7 +349,7 @@ describe("focused household journey", () => {
     expect(getInputSections(COUNTRIES.uk, {}).map((item) => item.id)).toEqual(["comparison", "household", "circumstances", "housing", "finances"]);
   });
 
-  it("requires UK childcare after visiting US childcare, keeping other visits and household answers", () => {
+  it("requires UK childcare after visiting US childcare, keeping the household visit and answers", () => {
     const uk = props({ country: COUNTRIES.uk, countryId: "uk" });
     const { rerender } = render(<InputForm {...uk} />);
     next();
@@ -352,11 +372,13 @@ describe("focused household journey", () => {
     fireEvent.click(step("Household"));
     expect(screen.getByLabelText("You age").value).toBe("54");
     expect(screen.getByLabelText("Child 1 age").value).toBe("4");
-    fireEvent.click(step("Health and care"));
+    expect(step("Health and care").disabled).toBe(true);
+    next();
+    expect(step("Childcare").disabled).toBe(true);
     next();
     expect(screen.getByLabelText("Annual childcare costs")).toBeTruthy();
-    expect(step("Housing").disabled).toBe(false);
-    expect(step("Other income and savings").disabled).toBe(false);
+    expect(step("Housing").disabled).toBe(true);
+    expect(step("Other income and savings").disabled).toBe(true);
   });
 
   it.each([

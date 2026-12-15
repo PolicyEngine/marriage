@@ -7,8 +7,32 @@ const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/accounting.json", import.meta.url), "utf8"),
 );
 
-// Both countries post to the calculator backend. UK API v2 runs behind it.
+// Match only root API paths, independently of the page's base path. A deployment
+// with a path prefix in its API URL needs this pattern updated to include it.
 export const calculationRoute = /^\/(us|uk)\/calculate$/;
+
+export function isAnalyticsUrl({ origin, hostname, pathname }) {
+  return origin === "https://www.googletagmanager.com"
+    || hostname.endsWith(".google-analytics.com")
+    || hostname === "analytics.google.com"
+    || (hostname === "www.google.com" && pathname === "/g/collect")
+    || hostname === "stats.g.doubleclick.net";
+}
+
+export function handleJourneyRoute(route, { requests, blockedPosts }) {
+  const request = route.request();
+  const url = new URL(request.url());
+  if (isAnalyticsUrl(url)) return route.abort();
+  if (request.method() !== "POST") return route.continue();
+  const country = url.pathname.match(calculationRoute)?.[1];
+  if (!country) {
+    blockedPosts.push(request.url());
+    return route.abort();
+  }
+  const payload = request.postDataJSON();
+  requests.push({ ...payload, country });
+  return route.fulfill({ json: calculationResponse(payload.household) });
+}
 
 export function calculationResponse(situation) {
   const count = (situation.axes || []).reduce(

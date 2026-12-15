@@ -1,27 +1,15 @@
 import { expect, test as base } from "@playwright/test";
-import { calculationResponse, calculationRoute, setupUrl } from "./journey-fixture.mjs";
+import { handleJourneyRoute, isAnalyticsUrl, setupUrl } from "./journey-fixture.mjs";
 
 // These tests exercise the shipped UI and request construction with synthetic
 // responses. Calculator checks separately exercise the pinned real US engine.
 // Never forward a browser-test household or income-grid request to production.
 const test = base.extend({
   calculations: [async ({ context }, use) => {
-    const requests = [];
-    const blockedPosts = [];
-    await context.route("**/*", (route) => {
-      const request = route.request();
-      if (request.method() !== "POST") return route.continue();
-      const country = new URL(request.url()).pathname.match(calculationRoute)?.[1];
-      if (!country) {
-        blockedPosts.push(request.url());
-        return route.abort();
-      }
-      const payload = request.postDataJSON();
-      requests.push({ ...payload, country });
-      return route.fulfill({ json: calculationResponse(payload.household) });
-    });
-    await use({ requests, blockedPosts });
-    expect(blockedPosts).toEqual([]);
+    const log = { requests: [], blockedPosts: [] };
+    await context.route("**/*", route => handleJourneyRoute(route, log));
+    await use(log);
+    expect(log.blockedPosts).toEqual([]);
   }, { auto: true }],
 });
 
@@ -85,6 +73,21 @@ async function choose(page, label, option) {
   await page.getByRole("combobox", { name: label, exact: true }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
 }
+
+test("keeps analytics off the network during setup", async ({ page, baseURL }) => {
+  const analytics = [];
+  page.on("request", request => {
+    if (isAnalyticsUrl(new URL(request.url()))) analytics.push(request);
+  });
+  await openSetup(page, baseURL, "us");
+  await next(page);
+  // Playwright emits a request event even for the aborted script. No
+  // collector should be contacted or even attempted by the page.
+  for (const request of analytics) {
+    expect(new URL(request.url()).hostname).toBe("www.googletagmanager.com");
+    expect(await request.response(), request.url()).toBeNull();
+  }
+});
 
 test("aborts a POST to an unmatched calculation path", async ({
   page,

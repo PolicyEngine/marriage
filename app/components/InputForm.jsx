@@ -57,9 +57,11 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   const [spousePregnant, setSpousePregnant] = useState(iv.pregnancyStatus?.spouse || false);
   const [headESI, setHeadESI] = useState(iv.esiStatus?.head || false);
   const [spouseESI, setSpouseESI] = useState(iv.esiStatus?.spouse || false);
-  const [children, setChildren] = useState(
-    (iv.children || []).map((c) => ({ ...c, age: String(c.age) })),
+  const [initialChildren] = useState(() =>
+    (iv.children || []).map((child, draftId) => ({ ...child, draftId, age: String(child.age) })),
   );
+  const [children, setChildren] = useState(initialChildren);
+  const nextChildId = useRef(initialChildren.length);
   const [year, setYear] = useState(iv.year || country.defaultYear);
   const [livingArrangement, setLivingArrangement] = useState(iv.livingArrangement || "cohabiting");
   // UK Universal Credit inputs. Each maps to an element of uc_maximum_amount
@@ -98,17 +100,17 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   });
   const activeSection = currentStep.id;
   const followup = section && activeSection !== section;
-  // The wizard keeps visited IDs even after a step disappears. Only the
-  // current country's uninterrupted childcare question can reuse a visit.
+  // The wizard remembers visited IDs even when their answers are reset.
+  // Require a fresh visit before progress navigation can pass such a step.
   const hasChildcare = sections.some(item => item.id === "childcare");
-  const [childcareVisitedIn, setChildcareVisitedIn] = useState(null);
-  if (activeSection === "childcare" && childcareVisitedIn !== country.id) {
-    setChildcareVisitedIn(country.id);
-  } else if (childcareVisitedIn && (!hasChildcare || childcareVisitedIn !== country.id)) {
-    setChildcareVisitedIn(null);
+  const [resetSteps, setResetSteps] = useState([]);
+  if (resetSteps.includes(activeSection)) {
+    setResetSteps(resetSteps.filter(id => id !== activeSection));
+  } else if (!hasChildcare && hasVisitedStep("childcare") && !resetSteps.includes("childcare")) {
+    setResetSteps([...resetSteps, "childcare"]);
   }
   const firstUnvisited = sections.findIndex(({ id }) =>
-    id === "childcare" ? childcareVisitedIn !== country.id : !hasVisitedStep(id),
+    !hasVisitedStep(id) || resetSteps.includes(id),
   );
   const hasEnteredHousehold = hasVisitedStep("household");
   const previousSection = useRef(activeSection);
@@ -200,6 +202,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   useEffect(() => {
     if (prevCountryId.current !== country.id) {
       prevCountryId.current = country.id;
+      // Comparison is already on screen and entered Household answers carry over.
+      setResetSteps(["circumstances", "work", "childcare", "housing", "finances"]);
       setRegionCode(country.defaultRegion);
       setYear(country.defaultYear);
       setLivingArrangement("cohabiting");
@@ -208,7 +212,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
       setChildcareWorkHours({ head: 40, spouse: 40 });
       setIncludeHeadStart(false);
       setChildcareActivityEligible(false);
-      setChildren((current) => current.map((child) => ({ age: child.age, isDisabled: child.isDisabled })));
+      setChildren((current) => current.map(({ draftId, age, isDisabled }) => ({ draftId, age, isDisabled })));
       // Country defaults apply only before household answers have been entered.
       if (!section && !hasEnteredHousehold) {
         if (initialValues?.headAge == null) setHeadAge(String(country.defaultAge));
@@ -266,7 +270,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
       spouseIncome: parseNumber(spouseIncome),
       headAge: Number(headAge) || country.defaultAge,
       spouseAge: Number(spouseAge) || country.defaultAge,
-      children: children.map((c) => country.id === "us"
+      children: children.map(({ draftId, ...c }) => country.id === "us"
         ? normalizeChildcareChild({ ...c, age: Number(c.age) || 0 }, regionCode)
         : { age: Number(c.age) || 0, isDisabled: c.isDisabled || false }),
       disabilityStatus: { head: headDisabled, spouse: spouseDisabled },
@@ -314,10 +318,25 @@ export default function InputForm({ country, countries, countryId, onCountryChan
     setChildren(updated);
   }
 
+  function removeChild(draftId) {
+    const remaining = children.filter(child => child.draftId !== draftId);
+    setChildren(remaining);
+    const field = `childAge${draftId}`;
+    if (errors[field]) {
+      const next = { ...errors };
+      delete next[field];
+      if (!next.headAge && !next.spouseAge && !remaining.some(child => next[`childAge${child.draftId}`])) {
+        delete next.form;
+      }
+      setErrors(next);
+    }
+  }
+
   const data = buildFormData();
   const current = getInputSection(activeSection);
-  const initialChildren = initialValues?.children || [];
-  const childrenChanged = children.length !== initialChildren.length || children.some((child, index) => String(child.age) !== String(initialChildren[index]?.age));
+  const childrenChanged = children.length !== initialChildren.length || children.some((child, index) =>
+    child.draftId !== initialChildren[index].draftId || child.age !== initialChildren[index].age,
+  );
   const comparisonChanged = country.id !== initialCountry || regionCode !== (initialValues?.regionCode || initialValues?.stateCode || country.defaultRegion);
   const needsCareFollowup = Boolean(section && activeSection !== "childcare" && !followup && hasChildcare && (
     (section === "comparison" && comparisonChanged) || (section === "household" && childrenChanged)
@@ -339,8 +358,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
       for (const [field, value] of [["headAge", headAge], ["spouseAge", spouseAge]]) {
         if (value === "" || !Number.isInteger(Number(value)) || Number(value) < 18 || Number(value) > 100) ageErrors[field] = "Enter a whole-number age from 18 to 100.";
       }
-      children.forEach((child, index) => {
-        if (child.age === "" || !Number.isInteger(Number(child.age)) || Number(child.age) < 0 || Number(child.age) > 18) ageErrors[`childAge${index}`] = "Enter a whole-number age from 0 to 18.";
+      children.forEach((child) => {
+        if (child.age === "" || !Number.isInteger(Number(child.age)) || Number(child.age) < 0 || Number(child.age) > 18) ageErrors[`childAge${child.draftId}`] = "Enter a whole-number age from 0 to 18.";
       });
       if (Object.keys(ageErrors).length) {
         showError("household", "Check the ages below: adults must be 18–100 and children 0–18, in whole years.", ageErrors);
@@ -470,11 +489,11 @@ export default function InputForm({ country, countries, countryId, onCountryChan
             type="button"
             className="btn-add-child"
             aria-label="Add child"
-            onClick={() => setChildren([...children, { age: "5", isDisabled: false }])}
+            onClick={() => setChildren([...children, { draftId: nextChildId.current++, age: "5", isDisabled: false }])}
           >+</button>
         </div>
         {children.map((child, i) => (
-          <div className={`sf-child${country.id === "us" ? " sf-child--us" : ""}`} key={i}>
+          <div className={`sf-child${country.id === "us" ? " sf-child--us" : ""}`} key={child.draftId}>
             <div className="sf-child-age">
               <input
                 type="number"
@@ -483,8 +502,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
                 placeholder="Age"
                 aria-label={`Child ${i + 1} age`}
                 value={child.age}
-                aria-invalid={Boolean(errors[`childAge${i}`])}
-                className={errors[`childAge${i}`] ? "input-error" : ""}
+                aria-invalid={Boolean(errors[`childAge${child.draftId}`])}
+                className={errors[`childAge${child.draftId}`] ? "input-error" : ""}
                 onChange={(e) => updateChild(i, "age", e.target.value)}
               />
               <span className="sf-child-age-suffix">yr</span>
@@ -503,7 +522,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
               type="button"
               className="sf-child-rm"
               aria-label={`Remove child ${i + 1}`}
-              onClick={() => setChildren(children.filter((_, j) => j !== i))}
+              onClick={() => removeChild(child.draftId)}
             >&times;</button>
           </div>
         ))}

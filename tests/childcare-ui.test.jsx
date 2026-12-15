@@ -189,7 +189,7 @@ it("accepts editable monthly attendance independently of weekly attendance", () 
 });
 
 
-it("keeps paid costs, county, and work hours visible and preserved without a funded slot", () => {
+it("retains costs, county and work hours while the provider selector hides and returns as funding changes", () => {
   const onCalculate = vi.fn();
   render(<InputForm {...props} initialValues={baseData} onCalculate={onCalculate} />);
   openDetails();
