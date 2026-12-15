@@ -134,6 +134,21 @@ it("renders shared review rows with native edit buttons inside list items", asyn
   expect(document.getElementById(button.getAttribute("aria-describedby")).textContent).toContain("15,000");
 });
 
+it.each([
+  ["us", "CA", ["Work"]],
+  ["uk", "ENGLAND", ["Housing", "Other income and savings"]],
+])("names every %s review button after its visible section label", async (country, region, details) => {
+  await sharedResults(`#country=${country}&region=${region}&head=15000&spouse=10000&c=3:0&year=2026`);
+  const household = within(summary());
+  fireEvent.click(household.getByText("Other household details"));
+  const labels = ["Comparison", "Household", "Health and care", "Childcare", ...details];
+  expect(household.getAllByRole("button")).toHaveLength(labels.length);
+  for (const label of labels) {
+    const button = household.getByRole("button", { name: `Edit ${label.toLowerCase()}` });
+    expect(within(button).getByText(label)).toBeTruthy();
+  }
+});
+
 it("uses a country-only UK link for setup with fiscal-year labels", () => {
   window.history.replaceState(null, "", "#country=uk");
   render(<MarriageApp initialCountry="us" />);
@@ -252,7 +267,7 @@ it("opens and saves a relevant detail without exposing or changing other househo
   fireEvent.click(screen.getByText("Other household details", { exact: true }));
   expect(screen.queryByRole("button", { name: "Edit childcare", exact: true })).toBeNull();
   expect(screen.queryByRole("button", { name: "Edit housing", exact: true })).toBeNull();
-  const dialog = await edit("health and disability");
+  const dialog = await edit("health and care");
   expect(screen.getByRole("checkbox", { name: "You meets SSI disability criteria" }).checked).toBe(false);
   expect(screen.queryByRole("textbox", { name: "You income" })).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Year" })).toBeNull();

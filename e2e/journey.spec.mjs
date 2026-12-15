@@ -1,20 +1,29 @@
-import { expect, test } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 import { calculationResponse, calculationRoute, setupUrl } from "./journey-fixture.mjs";
 
 // These tests exercise the shipped UI and request construction with synthetic
 // responses. Calculator checks separately exercise the pinned real US engine.
 // Never forward a browser-test household or income-grid request to production.
-async function mockCalculations(page) {
-  const requests = [];
-  await page.route(calculationRoute, async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    const request = route.request().postDataJSON();
-    const [, country] = route.request().url().match(calculationRoute);
-    requests.push({ ...request, country });
-    await route.fulfill({ json: calculationResponse(request.household) });
-  });
-  return requests;
-}
+const test = base.extend({
+  calculations: [async ({ context }, use) => {
+    const requests = [];
+    const blockedPosts = [];
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") return route.continue();
+      const country = new URL(request.url()).pathname.match(calculationRoute)?.[1];
+      if (!country) {
+        blockedPosts.push(request.url());
+        return route.abort();
+      }
+      const payload = request.postDataJSON();
+      requests.push({ ...payload, country });
+      return route.fulfill({ json: calculationResponse(payload.household) });
+    });
+    await use({ requests, blockedPosts });
+    expect(blockedPosts).toEqual([]);
+  }, { auto: true }],
+});
 
 async function openSetup(page, baseURL, country) {
   await page.goto(setupUrl(baseURL, country));
@@ -77,11 +86,27 @@ async function choose(page, label, option) {
   await page.getByRole("option", { name: option, exact: true }).click();
 }
 
+test("aborts a POST to an unmatched calculation path", async ({
+  page,
+  baseURL,
+  calculations,
+}) => {
+  await openSetup(page, baseURL, "uk");
+  const url = new URL("/uk/calculate/", page.url()).href;
+  await expect(
+    page.evaluate(target => fetch(target, { method: "POST" }), url),
+  ).rejects.toThrow();
+  // Consume only the intentional failure. Teardown checks for any others.
+  expect(calculations.blockedPosts.shift()).toBe(url);
+  expect(calculations.requests).toHaveLength(0);
+});
+
 test("initial setup retains answers on Back and focuses repeated validation errors", async ({
   page,
   baseURL,
+  calculations,
 }, testInfo) => {
-  const requests = await mockCalculations(page);
+  const { requests } = calculations;
   await openSetup(page, baseURL, "us");
   await expect(page.getByText("Step 1 of 4")).toBeVisible();
   await expect(
@@ -99,12 +124,16 @@ test("initial setup retains answers on Back and focuses repeated validation erro
     "21,000",
   );
   await expect(page.getByLabel("You age", { exact: true })).toHaveValue("37");
+  const formAlert = page
+    .getByRole("region", { name: "Set up your comparison", exact: true })
+    .getByRole("alert");
   await page.getByLabel("You age", { exact: true }).fill("");
   await next(page);
-  await expect(page.getByRole("alert")).toBeFocused();
+  await expect(formAlert).toContainText("Check the ages below");
+  await expect(formAlert).toBeFocused();
   await expect(page.getByLabel("You age", { exact: true })).toHaveValue("");
   await next(page);
-  await expect(page.getByRole("alert")).toBeFocused();
+  await expect(formAlert).toBeFocused();
   await screenshot(page, testInfo, "household-validation");
   expect(requests).toHaveLength(0);
 });
@@ -112,8 +141,9 @@ test("initial setup retains answers on Back and focuses repeated validation erro
 test("US childcare journey preserves model inputs and edit Cancel and Save focus", async ({
   page,
   baseURL,
+  calculations,
 }, testInfo) => {
-  const requests = await mockCalculations(page);
+  const { requests } = calculations;
   await openSetup(page, baseURL, "us");
   await next(page);
   await page.getByLabel("You income", { exact: true }).fill("21000");
@@ -206,8 +236,9 @@ test("US childcare journey preserves model inputs and edit Cancel and Save focus
 test("UK journey retains distinct childcare housing and finance fields through edits", async ({
   page,
   baseURL,
+  calculations,
 }, testInfo) => {
-  const requests = await mockCalculations(page);
+  const { requests } = calculations;
   await openSetup(page, baseURL, "uk");
   await expect(
     page.getByRole("combobox", { name: "Year", exact: true }),

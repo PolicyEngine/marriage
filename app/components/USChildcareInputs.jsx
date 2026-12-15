@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import childcareMetadata from "@/lib/childcare-metadata.json";
 import FormSelect from "./FormSelect";
 
@@ -84,7 +84,11 @@ export default function USChildcareInputs({
   const counties = childcareCounties(regionCode);
   const providers = childcareMetadata.states[state]?.providers || [];
   const paidCare = childEntries.some((child) => Number(child.childcareCost) > 0);
-  const showAssistance = !hideChildcare && (!progressive || paidCare || Boolean(childcareCounty) || !childEntries.length);
+  // Leaving the step unmounts these inputs and starts a fresh visit.
+  const revealAssistance = !progressive || paidCare || Boolean(childcareCounty) || !childEntries.length;
+  const [assistanceShown, setAssistanceShown] = useState(revealAssistance);
+  if (revealAssistance && !assistanceShown) setAssistanceShown(true);
+  const showAssistance = !hideChildcare && assistanceShown;
   const providerLabel = (index) => state === "AR" ? "Care type" : `Provider type${providers.length > 1 ? ` ${index + 1}` : ""}`;
   return (
     <div className="sf-group sf-us-childcare">

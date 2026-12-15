@@ -98,8 +98,18 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   });
   const activeSection = currentStep.id;
   const followup = section && activeSection !== section;
-  // A new conditional step can appear before steps already visited.
-  const firstUnvisited = sections.findIndex(item => !hasVisitedStep(item.id));
+  // The wizard keeps visited IDs even after a step disappears. Only the
+  // current country's uninterrupted childcare question can reuse a visit.
+  const hasChildcare = sections.some(item => item.id === "childcare");
+  const [childcareVisitedIn, setChildcareVisitedIn] = useState(null);
+  if (activeSection === "childcare" && childcareVisitedIn !== country.id) {
+    setChildcareVisitedIn(country.id);
+  } else if (childcareVisitedIn && (!hasChildcare || childcareVisitedIn !== country.id)) {
+    setChildcareVisitedIn(null);
+  }
+  const firstUnvisited = sections.findIndex(({ id }) =>
+    id === "childcare" ? childcareVisitedIn !== country.id : !hasVisitedStep(id),
+  );
   const hasEnteredHousehold = hasVisitedStep("household");
   const previousSection = useRef(activeSection);
   const { headingRef: stepHeadingRef, errorRef } = useWizardStepFocus({
@@ -309,7 +319,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   const initialChildren = initialValues?.children || [];
   const childrenChanged = children.length !== initialChildren.length || children.some((child, index) => String(child.age) !== String(initialChildren[index]?.age));
   const comparisonChanged = country.id !== initialCountry || regionCode !== (initialValues?.regionCode || initialValues?.stateCode || country.defaultRegion);
-  const needsCareFollowup = Boolean(section && activeSection !== "childcare" && !followup && sections.some((item) => item.id === "childcare") && (
+  const needsCareFollowup = Boolean(section && activeSection !== "childcare" && !followup && hasChildcare && (
     (section === "comparison" && comparisonChanged) || (section === "household" && childrenChanged)
   ));
 

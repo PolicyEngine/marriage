@@ -2,11 +2,6 @@ import { WizardReviewList } from "policyengine-household-wizard/primitives";
 import { getInputSections } from "@/lib/inputSections";
 import { formatCurrency, formatYearLabel } from "@/lib/utils";
 
-const EDIT_LABELS = {
-  circumstances: "health and disability", work: "work hours", childcare: "childcare",
-  housing: "housing", finances: "other income and savings",
-};
-
 export default function HouseholdSummary({ country, data, onEdit }) {
   const money = value => formatCurrency(Number(value) || 0, false, country.currencySymbol);
   const region = data.regionCode || data.stateCode;
@@ -37,11 +32,11 @@ export default function HouseholdSummary({ country, data, onEdit }) {
     housing: `${tenure}${data.tenureType?.startsWith("RENT_") ? ` · ${money(data.rent)} a year per home` : ""}`,
     finances: `${money(total(data.selfEmploymentIncome))} self-employment · ${money(total(data.pensionIncome))} pensions · ${money(data.savings)} savings`,
   };
-  const reviewItem = (id, label, value, editLabel = label.toLowerCase()) => ({
+  const reviewItem = (id, label, value) => ({
     id,
     label: <><span>{label}</span><span className="household-review-edit" aria-hidden="true">Edit</span></>,
     value,
-    editAriaLabel: `Edit ${editLabel}`,
+    editAriaLabel: `Edit ${label.toLowerCase()}`,
     onEdit: event => onEdit(id, event),
   });
 
@@ -55,8 +50,8 @@ export default function HouseholdSummary({ country, data, onEdit }) {
     ]} />
     <details className="household-summary-details">
       <summary>Other household details</summary>
-      <WizardReviewList items={getInputSections(country, data).filter(item => EDIT_LABELS[item.id]).map(item =>
-        reviewItem(item.id, item.label, descriptions[item.id], EDIT_LABELS[item.id]),
+      <WizardReviewList items={getInputSections(country, data).filter(item => item.id in descriptions).map(item =>
+        reviewItem(item.id, item.label, descriptions[item.id]),
       )} />
     </details>
   </section>;

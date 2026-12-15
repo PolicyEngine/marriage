@@ -8,7 +8,7 @@ const fixture = JSON.parse(
 );
 
 // Both countries post to the calculator backend. UK API v2 runs behind it.
-export const calculationRoute = /\/(us|uk)\/calculate(?:\?.*)?$/;
+export const calculationRoute = /^\/(us|uk)\/calculate$/;
 
 export function calculationResponse(situation) {
   const count = (situation.axes || []).reduce(
@@ -31,6 +31,14 @@ export function calculationResponse(situation) {
   }
   for (const [variable, value] of Object.entries(fixture.series))
     series[variable] = Array(count).fill(value);
+  // Encode the service's first-axis-fastest order in the synthetic incomes.
+  // Different increments keep both axes visible after subtracting the singles.
+  if (situation.axes) {
+    const increment = situation.axes.length;
+    for (const variable of ["financial_resources", "combined_resources", "household_net_income", "household_net_income_including_health_benefits"]) {
+      series[variable] = series[variable].map((value, index) => value + increment * index);
+    }
+  }
   return {
     model_version: metadata.modelVersion,
     result: situation,

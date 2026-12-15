@@ -37,9 +37,10 @@ jobs:
         if: ${{ !inputs.target_url }}
         run: bun run build
       - name: Exercise desktop and mobile journeys with synthetic API responses
+        id: journey
         run: bun run test:browser
       - name: Upload screenshots and browser traces
-        if: always()
+        if: always() && (steps.journey.outcome == 'success' || steps.journey.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: household-journey-browser-${{ github.run_id }}

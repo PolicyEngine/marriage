@@ -329,14 +329,56 @@ describe("focused household journey", () => {
     expect(getInputSections(COUNTRIES.uk, {}).map((item) => item.id)).toEqual(["comparison", "household", "circumstances", "housing", "finances"]);
   });
 
-  it("requires a newly inserted UK childcare step before returning to finances", () => {
-    const formProps = props({ country: COUNTRIES.uk, countryId: "uk" });
+  it("requires UK childcare after visiting US childcare, keeping other visits and household answers", () => {
+    const uk = props({ country: COUNTRIES.uk, countryId: "uk" });
+    const { rerender } = render(<InputForm {...uk} />);
+    next();
+    fireEvent.change(screen.getByLabelText("You age"), { target: { value: "54" } });
+    next(); next(); next();
+    const nav = within(screen.getByRole("navigation", { name: "Setup progress" }));
+    const step = name => nav.getByRole("button", { name });
+    fireEvent.click(step("Comparison"));
+    rerender(<InputForm {...uk} country={COUNTRIES.us} countryId="us" />);
+    fireEvent.click(step("Household"));
+    fireEvent.click(screen.getByRole("button", { name: "Add child" }));
+    fireEvent.change(screen.getByLabelText("Child 1 age"), { target: { value: "4" } });
+    next(); next(); next();
+    expect(screen.getByLabelText("Child 1 annual childcare price ($)")).toBeTruthy();
+    fireEvent.click(step("Comparison"));
+    rerender(<InputForm {...uk} />);
+    expect(step("Childcare").disabled).toBe(true);
+    expect(step("Housing").disabled).toBe(true);
+    expect(step("Other income and savings").disabled).toBe(true);
+    fireEvent.click(step("Household"));
+    expect(screen.getByLabelText("You age").value).toBe("54");
+    expect(screen.getByLabelText("Child 1 age").value).toBe("4");
+    fireEvent.click(step("Health and care"));
+    next();
+    expect(screen.getByLabelText("Annual childcare costs")).toBeTruthy();
+    expect(step("Housing").disabled).toBe(false);
+    expect(step("Other income and savings").disabled).toBe(false);
+  });
+
+  it.each([
+    ["first inserting childcare", []],
+    ["removing the last child and adding another", [{ age: 3 }]],
+  ])("requires a new UK childcare visit before returning to finances after %s", (_, children) => {
+    const formProps = props({ country: COUNTRIES.uk, countryId: "uk", initialValues: { children } });
     render(<InputForm {...formProps} />);
     next(); next(); next(); next();
+    if (children.length) next();
+    fireEvent.change(screen.getByLabelText("Savings"), { target: { value: "500" } });
     const nav = within(screen.getByRole("navigation", { name: "Setup progress" }));
     fireEvent.click(nav.getByRole("button", { name: "Household" }));
+    if (children.length) {
+      fireEvent.click(screen.getByRole("button", { name: "Remove child 1" }));
+      expect(nav.queryByRole("button", { name: "Childcare" })).toBeNull();
+      expect(nav.getByRole("button", { name: "Other income and savings" }).disabled).toBe(false);
+    }
     fireEvent.click(screen.getByRole("button", { name: "Add child" }));
     const finances = nav.getByRole("button", { name: "Other income and savings" });
+    expect(nav.getByRole("button", { name: "Childcare" }).disabled).toBe(true);
+    expect(nav.getByRole("button", { name: "Health and care" }).disabled).toBe(false);
     expect(finances.disabled).toBe(true);
     expect(nav.getByRole("button", { name: "Housing" }).disabled).toBe(true);
     next(); next();
@@ -346,6 +388,7 @@ describe("focused household journey", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByLabelText("Annual childcare costs").value).toBe("2700");
     fireEvent.click(finances);
+    expect(screen.getByLabelText("Savings").value).toBe("500");
     fireEvent.click(screen.getByRole("button", { name: "Calculate" }));
     expect(formProps.onCalculate.mock.calls[0][0].childcareCosts).toBe(2700);
   });
@@ -361,6 +404,28 @@ describe("focused household journey", () => {
     expect(formProps.onCalculate).not.toHaveBeenCalled();
     save();
     expect(formProps.onCalculate.mock.calls[0][0]).toMatchObject({ children: [], childcareCosts: 0 });
+  });
+
+  it("keeps assistance controls for this visit when a child's price and county are cleared", async () => {
+    const [first, second] = metadata.counties.DE;
+    const formProps = props({ initialValues: { regionCode: "DE", children: [{ age: 3 }] } });
+    render(<InputForm {...formProps} />);
+    next(); next(); next(); next();
+    const price = screen.getByLabelText("Child 1 annual childcare price ($)");
+    fireEvent.change(price, { target: { value: "1200" } });
+    await choose("Childcare county", first.label);
+    fireEvent.change(price, { target: { value: "0" } });
+    await choose("Childcare county", "Choose a county");
+    expect(screen.getByRole("combobox", { name: "Childcare county" }).textContent).toBe("Choose a county");
+    expect(screen.getByRole("checkbox", { name: "Assume a funded childcare slot" }).checked).toBe(true);
+    await choose("Childcare county", second.label);
+    expect(screen.getByRole("combobox", { name: "Childcare county" }).textContent).toBe(second.label);
+    expect(price.value).toBe("0");
+    await choose("Childcare county", "Choose a county");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    next();
+    expect(screen.queryByRole("combobox", { name: "Childcare county" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Assume a funded childcare slot" })).toBeNull();
   });
 
   it("keeps the US county picker editable when the last county is cleared in a follow-up", async () => {
