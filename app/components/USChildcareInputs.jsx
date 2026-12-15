@@ -76,7 +76,7 @@ function NumberField({ id, label, value, onChange, max, step = "any" }) {
 
 export default function USChildcareInputs({
   regionCode, childEntries, updateChild, ccdfSlotAvailable, onCcdfSlotAvailableChange,
-  childcareCounty, onCountyChange, childcareWorkHours, onWorkHoursChange,
+  childcareCounty, countyCleared = false, onCountyChange, childcareWorkHours, onWorkHoursChange,
   childcareActivityEligible, onActivityEligibleChange, error, hideChildcare = false,
   progressive = false, hideWork = false,
 }) {
@@ -85,7 +85,7 @@ export default function USChildcareInputs({
   const providers = childcareMetadata.states[state]?.providers || [];
   const paidCare = childEntries.some((child) => Number(child.childcareCost) > 0);
   // Leaving the step unmounts these inputs and starts a fresh visit.
-  const revealAssistance = !progressive || paidCare || Boolean(childcareCounty) || !childEntries.length;
+  const revealAssistance = !progressive || paidCare || Boolean(childcareCounty) || countyCleared || !childEntries.length;
   const [assistanceShown, setAssistanceShown] = useState(revealAssistance);
   if (revealAssistance && !assistanceShown) setAssistanceShown(true);
   const showAssistance = !hideChildcare && assistanceShown;

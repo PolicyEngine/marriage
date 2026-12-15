@@ -420,6 +420,38 @@ it("asks for the cleared county after switching states and back without a funded
   expect(request[12]).toMatchObject({ childcareCounty: county.value, ccdfSlotAvailable: false });
 });
 
+it.each([
+  ["a free-care child after switching states and back", "&c=4:0", ["State", "Colorado", "California"], []],
+  ["no children after switching states and back", "", ["State", "Colorado", "California"], []],
+  ["a free-care child after switching countries and back", "&c=4:0", ["Country", "United Kingdom", "United States"],
+    ["Do any of these apply?", "How many hours do you work?"]],
+])("asks for the cleared county with %s", async (_, children, [label, away, back], earlierSteps) => {
+  const county = metadata.counties.CA[0];
+  await sharedResults(`#country=us&region=CA&head=15000&spouse=10000${children}&county=${county.value}`);
+  expect(getCategorizedPrograms.mock.calls[0][12]).toMatchObject({ childcareCounty: county.value });
+  await edit("comparison");
+  await choose(label, away);
+  await choose(label, back);
+  earlierSteps.forEach(reviewStep);
+  reviewStep("Do you pay for childcare?");
+  expect(screen.getByRole("combobox", { name: "Childcare county" }).textContent).toBe("Choose a county");
+  await choose("Childcare county", county.label);
+  const request = await saveEdit();
+  expect(request[1]).toBe("CA");
+  expect(request[12]).toMatchObject({ childcareCounty: county.value });
+  expect(new URLSearchParams(window.location.hash.slice(1)).get("county")).toBe(county.value);
+});
+
+it("does not ask a UK household about childcare after clearing a US county", async () => {
+  await sharedResults(`#country=us&region=CA&head=15000&spouse=10000&county=${metadata.counties.CA[0].value}`);
+  await edit("comparison");
+  await choose("Country", "United Kingdom");
+  reviewStep("Do any of these apply?");
+  reviewStep("What are your housing costs?");
+  reviewStep("Do you have other income or savings?");
+  expect((await saveEdit())[0]).toBe("uk");
+});
+
 it("asks about childcare for a child added while correcting an age from Edit work", async () => {
   await sharedResults("#country=us&region=CA&head=15000&spouse=10000&ha=17");
   fireEvent.click(screen.getByText("Other household details"));

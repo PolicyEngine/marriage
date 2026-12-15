@@ -47,6 +47,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   const [spouseDisabled, setSpouseDisabled] = useState(iv.disabilityStatus?.spouse || false);
   const [ccdfSlotAvailable, setCcdfSlotAvailable] = useState(iv.ccdfSlotAvailable !== false);
   const [childcareCounty, setChildcareCounty] = useState(iv.childcareCounty || "");
+  // A new country or region cleared the county, so Childcare must ask for it again.
+  const [countyCleared, setCountyCleared] = useState(false);
   const [childcareWorkHours, setChildcareWorkHours] = useState(iv.childcareWorkHours || { head: 40, spouse: 40 });
   const [includeHeadStart, setIncludeHeadStart] = useState(iv.includeHeadStart || false);
   const [childcareActivityEligible, setChildcareActivityEligible] = useState(iv.childcareActivityEligible || false);
@@ -89,7 +91,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   // Clearing the last cost or county must not unmount the active question.
   const sections = getInputSections(country, {
     children, childcareCosts: parseNumber(childcareCosts), childcareCounty,
-  }, childcareOpen || section === "childcare");
+  }, childcareOpen || section === "childcare" || (country.id === "us" && countyCleared));
   const { currentStep, currentStepIndex: stepIndex, isLastStep: lastStep, goNext, goBack, goToStep, hasVisitedStep } = useWizardSteps({
     steps: sections,
     state: null,
@@ -209,6 +211,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
       setYear(country.defaultYear);
       setLivingArrangement("cohabiting");
       setCcdfSlotAvailable(true);
+      if (childcareCounty) setCountyCleared(true);
       setChildcareCounty("");
       setChildcareWorkHours({ head: 40, spouse: 40 });
       setIncludeHeadStart(false);
@@ -251,7 +254,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
         setSpouseESI(false);
       }
     }
-  }, [country, section, hasEnteredHousehold, initialValues]);
+  }, [country, section, hasEnteredHousehold, initialValues, childcareCounty]);
 
   // County and state-specific provider choices cannot survive a state change.
   const previousRegion = useRef(regionCode);
@@ -259,10 +262,11 @@ export default function InputForm({ country, countries, countryId, onCountryChan
     if (previousRegion.current === regionCode) return;
     previousRegion.current = regionCode;
     requireChildcareReview();
+    if (childcareCounty) setCountyCleared(true);
     setChildcareCounty("");
     setChildcareActivityEligible(false);
     setChildren((current) => current.map((child) => ({ ...child, childcareProviders: {} })));
-  }, [regionCode]);
+  }, [regionCode, childcareCounty]);
 
   function buildFormData() {
     return {
@@ -597,7 +601,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   const childcareFields = country.id === "us" ? (
     <USChildcareInputs regionCode={regionCode} childEntries={children} updateChild={updateChild}
       hideWork progressive ccdfSlotAvailable={ccdfSlotAvailable} onCcdfSlotAvailableChange={setCcdfSlotAvailable}
-      childcareCounty={childcareCounty} onCountyChange={setChildcareCounty}
+      childcareCounty={childcareCounty} countyCleared={countyCleared} onCountyChange={setChildcareCounty}
       childcareWorkHours={childcareWorkHours} onWorkHoursChange={setChildcareWorkHours}
       childcareActivityEligible={childcareActivityEligible} onActivityEligibleChange={setChildcareActivityEligible} />
   ) : (
