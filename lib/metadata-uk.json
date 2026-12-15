@@ -3,82 +3,180 @@
     {
       "variable": "universal_credit",
       "entity": "benunit",
-      "label": "Universal Credit"
+      "label": "Universal Credit",
+      "tableLabel": "Universal credit",
+      "description": "Means-tested benefit combining support for living costs, housing, children, and disability. Income-tested on the benefit unit."
     },
     {
       "variable": "child_benefit",
       "entity": "benunit",
-      "label": "Child Benefit"
+      "label": "Child Benefit",
+      "tableLabel": "Child benefit",
+      "description": "Per-child payment. Reduced via the High Income Child Benefit Charge if either partner earns above the threshold."
     },
     {
       "variable": "housing_benefit",
       "entity": "benunit",
-      "label": "Housing Benefit"
+      "label": "Housing Benefit",
+      "tableLabel": "Housing benefit",
+      "description": "Legacy benefit helping with rent costs, being replaced by Universal Credit."
     },
     {
       "variable": "pension_credit",
       "entity": "benunit",
-      "label": "Pension Credit"
+      "label": "Pension Credit",
+      "tableLabel": "Pension credit",
+      "description": "Top-up for pensioners with low income. Married couples are assessed jointly."
     },
     {
       "variable": "working_tax_credit",
       "entity": "benunit",
-      "label": "Working Tax Credit"
+      "label": "Working Tax Credit",
+      "tableLabel": "Working tax credit",
+      "description": "Legacy in-work benefit. Married couples are assessed jointly."
     },
     {
       "variable": "child_tax_credit",
       "entity": "benunit",
-      "label": "Child Tax Credit"
+      "label": "Child Tax Credit",
+      "tableLabel": "Child tax credit",
+      "description": "Legacy per-child benefit. Assessed on joint household income for couples."
     },
     {
       "variable": "income_support",
       "entity": "benunit",
-      "label": "Income Support"
+      "label": "Income Support",
+      "tableLabel": "Income support",
+      "description": "Legacy benefit for those not required to seek work. Means-tested on the benefit unit."
     },
     {
       "variable": "jsa_income",
       "entity": "benunit",
-      "label": "Income-based JSA"
+      "label": "Income-based JSA",
+      "tableLabel": "JSA income",
+      "description": "Income-based Jobseeker's Allowance. Means-tested on the benefit unit."
     },
     {
       "variable": "esa_income",
       "entity": "benunit",
-      "label": "Income-related ESA"
+      "label": "Income-related ESA",
+      "tableLabel": "ESA income",
+      "description": "Income-related Employment and Support Allowance. Means-tested on the benefit unit."
     },
     {
       "variable": "state_pension",
       "entity": "person",
-      "label": "State Pension"
+      "label": "State Pension",
+      "tableLabel": "State pension",
+      "description": "Contributory pension based on National Insurance record. Not means-tested."
     },
     {
       "variable": "carers_allowance",
       "entity": "person",
-      "label": "Carer's Allowance"
+      "label": "Carer's Allowance",
+      "tableLabel": "Carers allowance",
+      "description": "Payment for people who care for someone with substantial caring needs."
     },
     {
       "variable": "pip",
       "entity": "person",
-      "label": "Personal Independence Payment"
+      "label": "Personal Independence Payment",
+      "tableLabel": "PIP",
+      "description": "Disability benefit based on care/mobility needs, not means-tested."
     },
     {
       "variable": "dla",
       "entity": "person",
-      "label": "Disability Living Allowance"
+      "label": "Disability Living Allowance",
+      "tableLabel": "DLA",
+      "description": "Legacy disability benefit being replaced by PIP."
     },
     {
       "variable": "attendance_allowance",
       "entity": "person",
-      "label": "Attendance Allowance"
+      "label": "Attendance Allowance",
+      "tableLabel": "Attendance allowance",
+      "description": "Disability benefit for those over State Pension age."
     },
     {
       "variable": "maternity_allowance",
       "entity": "person",
-      "label": "Maternity Allowance"
+      "label": "Maternity Allowance",
+      "tableLabel": "Maternity allowance",
+      "description": "Payment for pregnant women who don't qualify for Statutory Maternity Pay."
     },
     {
       "variable": "winter_fuel_allowance",
       "entity": "household",
-      "label": "Winter Fuel Allowance"
+      "label": "Winter Fuel Allowance",
+      "tableLabel": "Winter fuel allowance",
+      "description": "Annual payment to help with heating costs for older people."
+    },
+    {
+      "variable": "household_energy_payment",
+      "entity": "household",
+      "label": "Household Energy Payment",
+      "description": "A one-off £100 from January 2027 for homes in council tax bands A to D in England and Wales, and in any band in Wales with Council Tax Reduction. Each home gets one, so a couple living apart can get two."
+    },
+    {
+      "variable": "tax_free_childcare",
+      "entity": "person",
+      "label": "Tax-Free Childcare",
+      "description": "For every £8 parents pay towards childcare, the government adds £2, up to £2,000 a year per child (£4,000 if the child is disabled). In a couple, both usually need to work, and neither can have adjusted net income above £100,000."
+    },
+    {
+      "variable": "universal_childcare_entitlement",
+      "entity": "person",
+      "label": "Free childcare (universal 15 hours)",
+      "description": "All 3- and 4-year-olds in England get 15 free hours a week for 38 weeks a year. The amount is what those hours are worth; no one receives it as cash."
+    },
+    {
+      "variable": "extended_childcare_entitlement",
+      "entity": "benunit",
+      "label": "Free childcare (working parents)",
+      "description": "Working parents in England get up to 30 free hours a week for children aged 9 months to 4 years. In a couple, both usually need to work, and neither can have adjusted net income above £100,000. The amount is what the hours beyond the other two free childcare rows are worth; no one receives it as cash."
+    },
+    {
+      "variable": "targeted_childcare_entitlement",
+      "entity": "person",
+      "label": "Free childcare (2-year-olds, on benefits)",
+      "description": "In England, 2-year-olds get 15 free hours a week for 38 weeks a year if their family has a low income or gets certain benefits. The amount is what those hours are worth; no one receives it as cash."
+    },
+    {
+      "variable": "wales_childcare_offer",
+      "entity": "benunit",
+      "label": "Childcare Offer for Wales",
+      "description": "Working parents of 3- and 4-year-olds in Wales get up to 30 hours a week of early education and childcare. In a couple, both need to qualify. The amount is what the childcare hours are worth, without the early education; no one receives it as cash."
+    },
+    {
+      "variable": "scottish_child_payment",
+      "entity": "person",
+      "label": "Scottish Child Payment",
+      "description": "A weekly payment in Scotland for each child under 16 in a family that gets a qualifying benefit, such as Universal Credit."
+    },
+    {
+      "variable": "best_start_grant",
+      "entity": "benunit",
+      "label": "Best Start Grant",
+      "description": "One-off payments in Scotland for pregnancy and a new baby, early learning and starting school, mainly for families that get a qualifying benefit such as Universal Credit. The calculator doesn't know which ones a family has already claimed."
+    },
+    {
+      "variable": "best_start_foods",
+      "entity": "person",
+      "label": "Best Start Foods",
+      "description": "Prepaid money for certain foods in Scotland, for pregnancy and children under 3, mainly in families that get a qualifying benefit such as Universal Credit."
+    },
+    {
+      "variable": "winter_heating_payment",
+      "entity": "benunit",
+      "label": "Winter Heating Payment",
+      "description": "A yearly winter payment in Scotland for people on certain low-income benefits who also meet another condition, such as having a young child, a disability or a pension age claimant."
+    },
+    {
+      "variable": "pawhp",
+      "entity": "household",
+      "label": "Pension Age Winter Heating Payment",
+      "description": "A yearly winter payment for people of State Pension age in Scotland, where it replaced Winter Fuel Payment. Anyone whose own total income is above £35,000 pays it back through their tax."
     }
   ],
   "credits": [],

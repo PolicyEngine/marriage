@@ -105,6 +105,71 @@ describe("buildCellBreakdown", () => {
     expect(capped.find((g) => g.key === "benefits").rows).toHaveLength(2);
   });
 
+  it("explains unnamed UK changes from £1, with higher taxes counted against the couple", () => {
+    const data = {
+      household_benefits: grid(120, 90, 50),
+      child_benefit: grid(101, 70, 50),
+      household_tax: grid(600, 200, 300),
+      income_tax: grid(560, 200, 300),
+    };
+    const groups = buildCellBreakdown("uk", data, 1, 1, COUNT);
+    expect(groups.find(g => g.key === "benefits").rows).toContainEqual(
+      expect.objectContaining({ label: "Other benefits", delta: -1 }),
+    );
+    expect(groups.find(g => g.key === "taxes").rows).toContainEqual(
+      expect.objectContaining({ label: "Other taxes", delta: -40 }),
+    );
+  });
+
+  it("leaves no UK remainder when named changes add up, including amounts hidden by rounding", () => {
+    const data = {
+      household_benefits: grid(101.25, 0, 0),
+      household_energy_payment: grid(100, 0, 0),
+      child_benefit: grid(0.375, 0, 0),
+      housing_benefit: grid(0.375, 0, 0),
+      universal_credit: grid(0.25, 0, 0),
+      income_support: grid(0.25, 0, 0),
+      household_tax: grid(200, 90, 10),
+      income_tax: grid(200, 90, 10),
+    };
+    const rows = flat(buildCellBreakdown("uk", data, 1, 1, COUNT));
+    expect(rows.map(row => row.label)).toEqual(["Household Energy Payment", "Income Tax"]);
+  });
+
+  it("ignores UK gaps smaller than £1 even when they round to a pound", () => {
+    const data = { household_benefits: grid(0.99, 0, 0), household_tax: grid(0, 0.99, 0) };
+    expect(buildCellBreakdown("uk", data, 1, 1, COUNT)).toEqual([]);
+  });
+
+  it("never moves named UK rows cut by the limit into Other benefits", () => {
+    const data = {
+      household_benefits: grid(340, 0, 0),
+      child_benefit: grid(100, 0, 0),
+      universal_credit: grid(90, 0, 0),
+      pension_credit: grid(80, 0, 0),
+      income_support: grid(70, 0, 0),
+    };
+    const capped = () => flat(buildCellBreakdown("uk", data, 1, 1, COUNT, 2, "benefits"));
+    expect(capped().map(row => row.delta)).toEqual([100, 90]);
+    data.household_benefits = grid(540, 0, 0);
+    expect(capped().map(row => [row.label, row.delta])).toEqual([
+      ["Other benefits", 200], ["Child Benefit", 100],
+    ]);
+  });
+
+  it("keeps US breakdown labels and signs without adding aggregate remainders", () => {
+    const data = {
+      household_benefits: grid(1000, 0, 0),
+      snap: grid(100, 0, 0),
+      household_tax_before_refundable_credits: grid(600, 0, 0),
+      employee_payroll_tax: grid(200, 0, 0),
+    };
+    expect(flat(buildCellBreakdown("us", data, 1, 1, COUNT))).toEqual([
+      { variable: "snap", label: "SNAP allotment", delta: 100 },
+      { variable: "employee_payroll_tax", label: "employee-side payroll tax", delta: -200 },
+    ]);
+  });
+
   it("omits a group entirely when nothing in it moves", () => {
     const programData = { universal_credit: grid(5000, 100, 100) };
     const groups = buildCellBreakdown("uk", programData, 1, 1, COUNT);
