@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import MarriageApp, { encodeToHash } from "../app/MarriageApp.jsx";
 import { getCategorizedPrograms, getHeatmapData } from "../lib/api.js";
+import metadata from "../lib/childcare-metadata.json";
 
 // Exercise the real shared form, dialog, and summary without network requests.
 vi.mock("../lib/api.js", async (importOriginal) => ({
@@ -65,6 +66,36 @@ async function sharedResults(hash = "#country=us&region=CA&head=15000&spouse=100
   window.history.replaceState(null, "", hash);
   render(<MarriageApp initialCountry="us" />);
   await screen.findByRole("region", { name: "Calculation results" });
+}
+
+function reviewStep(heading) {
+  const action = screen.getByRole("button", { name: /^(Continue|Save changes)$/ });
+  const label = action.textContent;
+  fireEvent.click(action);
+  expect(getCategorizedPrograms).toHaveBeenCalledOnce();
+  expect(getHeatmapData).toHaveBeenCalledOnce();
+  expect(label).toBe("Continue");
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: heading }));
+}
+
+async function saveEdit() {
+  fireEvent.click(screen.getByRole("button", { name: "Save changes", exact: true }));
+  await waitFor(() => expect(getHeatmapData).toHaveBeenCalledTimes(2));
+  expect(getCategorizedPrograms).toHaveBeenCalledTimes(2);
+  const request = getCategorizedPrograms.mock.calls[1];
+  expect(getHeatmapData.mock.calls[1][2]).toEqual(request[4]);
+  expect(getHeatmapData.mock.calls[1][12]).toEqual(request[12]);
+  return request;
+}
+
+async function californiaWithCare() {
+  const care = encodeURIComponent(JSON.stringify([{ childcareCost: 4500 }]));
+  const county = metadata.counties.CA[0];
+  await sharedResults(`#country=us&region=CA&head=15000&spouse=10000&c=4:0&hwh=25&ccdf_slot=0&county=${county.value}&care=${care}`);
+  const request = getCategorizedPrograms.mock.calls[0];
+  expect(request[4]).toMatchObject([{ age: 4, childcareCost: 4500 }]);
+  expect(request[12]).toMatchObject({ childcareWorkHours: { head: 25 }, childcareCounty: county.value, ccdfSlotAvailable: false });
+  return county;
 }
 
 it("keeps a new visit focused and sends no calculation while the user answers questions", () => {
@@ -298,17 +329,70 @@ it("discards a country change when the comparison editor is canceled", async () 
 });
 
 it.each([
+  ["accepting the defaults", "OWNED_OUTRIGHT", 0, 0],
+  ["entering rent and savings again", "RENT_PRIVATELY", 12000, 5000],
+])("reviews cleared UK answers after switching countries and back before %s", async (_, tenureType, rent, savings) => {
+  await sharedResults("#country=uk&region=ENGLAND&head=15000&spouse=10000&hc=1&tenure=RENT_PRIVATELY&rent=12000&sav=5000");
+  expect(getCategorizedPrograms.mock.calls[0][12]).toMatchObject({ tenureType: "RENT_PRIVATELY", rent: 12000, savings: 5000 });
+  await edit("comparison");
+  await choose("Country", "United States");
+  await choose("Country", "United Kingdom");
+  reviewStep("Do any of these apply?");
+  expect(screen.getByLabelText("You carer").checked).toBe(false);
+  reviewStep("What are your housing costs?");
+  expect(screen.getByRole("combobox", { name: "Tenure" }).textContent).toBe("Owned outright");
+  expect(screen.getByLabelText("Annual rent").disabled).toBe(true);
+  if (rent) {
+    await choose("Tenure", "Rented privately");
+    changeInput("Annual rent", "12000");
+  }
+  reviewStep("Do you have other income or savings?");
+  expect(screen.getByLabelText("Savings").value).toBe("0");
+  if (savings) changeInput("Savings", "5000");
+  const request = await saveEdit();
+  expect(request.slice(0, 2)).toEqual(["uk", "ENGLAND"]);
+  expect(request[12]).toMatchObject({ carerStatus: { head: false }, tenureType, rent, savings });
+});
+
+it.each([
+  ["accepting the defaults", 40, 0],
+  ["entering hours and care again", 25, 4500],
+])("reviews cleared US answers after switching countries and back before %s", async (_, hours, cost) => {
+  await californiaWithCare();
+  await edit("comparison");
+  await choose("Country", "United Kingdom");
+  await choose("Country", "United States");
+  reviewStep("Do any of these apply?");
+  reviewStep("How many hours do you work?");
+  expect(screen.getByLabelText("Your work hours / week").value).toBe("40");
+  if (cost) changeInput("Your work hours / week", "25");
+  reviewStep("Do you pay for childcare?");
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("0");
+  if (cost) {
+    changeInput("Child 1 annual childcare price ($)", "4500");
+    fireEvent.click(screen.getByLabelText("Assume a funded childcare slot"));
+  }
+  const request = await saveEdit();
+  expect(request.slice(0, 2)).toEqual(["us", "CA"]);
+  expect(request[4]).toMatchObject([{ age: 4, childcareCost: cost }]);
+  expect(request[12]).toMatchObject({ childcareWorkHours: { head: hours }, ccdfSlotAvailable: !cost });
+});
+
+it.each([
   ["us", "CA", "United Kingdom", "uk", "ENGLAND"],
   ["uk", "ENGLAND", "United States", "us", "CA"],
 ])("saves a country change from %s without silently changing either adult's age or earnings", async (oldCountry, oldRegion, choice, newCountry, newRegion) => {
   await sharedResults(`#country=${oldCountry}&region=${oldRegion}&head=15000&spouse=10000&ha=63&sa=61&year=2026`);
-  const dialog = await edit("comparison");
-  fireEvent.keyDown(within(dialog).getByRole("combobox", { name: "Country" }), { key: "ArrowDown" });
-  fireEvent.click(await screen.findByRole("option", { name: choice }));
-  expect(getCategorizedPrograms).toHaveBeenCalledOnce();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Save changes", exact: true }));
-  await waitFor(() => expect(getCategorizedPrograms).toHaveBeenCalledTimes(2));
-  const request = getCategorizedPrograms.mock.calls[1];
+  await edit("comparison");
+  await choose("Country", choice);
+  reviewStep("Do any of these apply?");
+  if (newCountry === "uk") {
+    reviewStep("What are your housing costs?");
+    reviewStep("Do you have other income or savings?");
+  } else {
+    reviewStep("How many hours do you work?");
+  }
+  const request = await saveEdit();
   expect(request.slice(0, 4)).toEqual([newCountry, newRegion, 15000, 10000]);
   expect(request.slice(8, 10)).toEqual([63, 61]);
   const hash = new URLSearchParams(window.location.hash.slice(1));
@@ -318,6 +402,40 @@ it.each([
   await edit();
   expect(screen.getByLabelText("You age").value).toBe("63");
   expect(screen.getByLabelText("Your partner age").value).toBe("61");
+});
+
+it("asks for the cleared county after switching states and back without a funded slot", async () => {
+  const county = await californiaWithCare();
+  await edit("comparison");
+  await choose("State", "Colorado");
+  await choose("State", "California");
+  reviewStep("Do you pay for childcare?");
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("4500");
+  expect(screen.getByLabelText("Assume a funded childcare slot").checked).toBe(false);
+  expect(screen.getByRole("combobox", { name: "Childcare county" }).textContent).toBe("Choose a county");
+  await choose("Childcare county", county.label);
+  const request = await saveEdit();
+  expect(request[1]).toBe("CA");
+  expect(request[4]).toMatchObject([{ childcareCost: 4500 }]);
+  expect(request[12]).toMatchObject({ childcareCounty: county.value, ccdfSlotAvailable: false });
+});
+
+it("asks about childcare for a child added while correcting an age from Edit work", async () => {
+  await sharedResults("#country=us&region=CA&head=15000&spouse=10000&ha=17");
+  fireEvent.click(screen.getByText("Other household details"));
+  const dialog = await edit("work");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
+  expect(document.activeElement).toBe(screen.getByRole("alert"));
+  expect(screen.getByLabelText("You age").value).toBe("17");
+  changeInput("You age", "37");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add child" }));
+  reviewStep("Do you pay for childcare?");
+  expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("0");
+  changeInput("Child 1 annual childcare price ($)", "4500");
+  fireEvent.click(screen.getByLabelText("Assume a funded childcare slot"));
+  const request = await saveEdit();
+  expect(request[8]).toBe(37);
+  expect(request[4]).toMatchObject([{ childcareCost: 4500 }]);
 });
 
 it("saves changed earnings while preserving childcare, disability, and work answers", async () => {
@@ -433,6 +551,8 @@ it.each(["Cancel", "Escape"])("discards the entire household edit on %s from the
   changeInput("Child 1 annual childcare price ($)", "2400");
   fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
   expect(screen.getByLabelText("Child 1 age").value).toBe("4");
+  expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeTruthy();
+  changeInput("Child 1 age", "3");
   next();
   expect(screen.getByLabelText("Child 1 annual childcare price ($)").value).toBe("2400");
   if (dismissal === "Cancel") fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));

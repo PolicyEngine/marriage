@@ -34,7 +34,6 @@ const DEFAULT_INCOME = 45000;
 
 export default function InputForm({ country, countries, countryId, onCountryChange, onCalculate, loading, initialValues, section = null, onCancel }) {
   const [childcareOpen, setChildcareOpen] = useState(section === "childcare");
-  const [initialCountry] = useState(country.id);
   const formRef = useRef(null);
   const iv = initialValues || {};
   const [regionCode, setRegionCode] = useState(iv.regionCode || iv.stateCode || country.defaultRegion);
@@ -57,11 +56,10 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   const [spousePregnant, setSpousePregnant] = useState(iv.pregnancyStatus?.spouse || false);
   const [headESI, setHeadESI] = useState(iv.esiStatus?.head || false);
   const [spouseESI, setSpouseESI] = useState(iv.esiStatus?.spouse || false);
-  const [initialChildren] = useState(() =>
+  const [children, setChildren] = useState(() =>
     (iv.children || []).map((child, draftId) => ({ ...child, draftId, age: String(child.age) })),
   );
-  const [children, setChildren] = useState(initialChildren);
-  const nextChildId = useRef(initialChildren.length);
+  const nextChildId = useRef(children.length);
   const [year, setYear] = useState(iv.year || country.defaultYear);
   const [livingArrangement, setLivingArrangement] = useState(iv.livingArrangement || "cohabiting");
   // UK Universal Credit inputs. Each maps to an element of uc_maximum_amount
@@ -100,18 +98,21 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   });
   const activeSection = currentStep.id;
   const followup = section && activeSection !== section;
-  // The wizard remembers visited IDs even when their answers are reset.
-  // Require a fresh visit before progress navigation can pass such a step.
+  // A reset requires a fresh visit, even if the change that caused it is undone.
   const hasChildcare = sections.some(item => item.id === "childcare");
-  const [resetSteps, setResetSteps] = useState([]);
-  if (resetSteps.includes(activeSection)) {
-    setResetSteps(resetSteps.filter(id => id !== activeSection));
-  } else if (!hasChildcare && hasVisitedStep("childcare") && !resetSteps.includes("childcare")) {
-    setResetSteps([...resetSteps, "childcare"]);
+  const [reviewSteps, setReviewSteps] = useState([]);
+  function requireChildcareReview() {
+    setReviewSteps(steps => steps.includes("childcare") ? steps : [...steps, "childcare"]);
   }
-  const firstUnvisited = sections.findIndex(({ id }) =>
-    !hasVisitedStep(id) || resetSteps.includes(id),
+  if (reviewSteps.includes(activeSection)) {
+    setReviewSteps(reviewSteps.filter(id => id !== activeSection));
+  } else if (!hasChildcare && hasVisitedStep("childcare") && !reviewSteps.includes("childcare")) {
+    requireChildcareReview();
+  }
+  const firstPending = sections.findIndex(({ id }) =>
+    reviewSteps.includes(id) || (!section && !hasVisitedStep(id)),
   );
+  const committing = section ? firstPending === -1 : lastStep;
   const hasEnteredHousehold = hasVisitedStep("household");
   const previousSection = useRef(activeSection);
   const { headingRef: stepHeadingRef, errorRef } = useWizardStepFocus({
@@ -203,7 +204,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
     if (prevCountryId.current !== country.id) {
       prevCountryId.current = country.id;
       // Comparison is already on screen and entered Household answers carry over.
-      setResetSteps(["circumstances", "work", "childcare", "housing", "finances"]);
+      setReviewSteps(["circumstances", "work", "childcare", "housing", "finances"]);
       setRegionCode(country.defaultRegion);
       setYear(country.defaultYear);
       setLivingArrangement("cohabiting");
@@ -257,6 +258,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   useEffect(() => {
     if (previousRegion.current === regionCode) return;
     previousRegion.current = regionCode;
+    requireChildcareReview();
     setChildcareCounty("");
     setChildcareActivityEligible(false);
     setChildren((current) => current.map((child) => ({ ...child, childcareProviders: {} })));
@@ -313,12 +315,14 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   }
 
   function updateChild(index, field, value) {
+    if (field === "age") requireChildcareReview();
     const updated = [...children];
     updated[index] = { ...updated[index], [field]: value };
     setChildren(updated);
   }
 
   function removeChild(draftId) {
+    requireChildcareReview();
     const remaining = children.filter(child => child.draftId !== draftId);
     setChildren(remaining);
     const field = `childAge${draftId}`;
@@ -334,13 +338,6 @@ export default function InputForm({ country, countries, countryId, onCountryChan
 
   const data = buildFormData();
   const current = getInputSection(activeSection);
-  const childrenChanged = children.length !== initialChildren.length || children.some((child, index) =>
-    child.draftId !== initialChildren[index].draftId || child.age !== initialChildren[index].age,
-  );
-  const comparisonChanged = country.id !== initialCountry || regionCode !== (initialValues?.regionCode || initialValues?.stateCode || country.defaultRegion);
-  const needsCareFollowup = Boolean(section && activeSection !== "childcare" && !followup && hasChildcare && (
-    (section === "comparison" && comparisonChanged) || (section === "household" && childrenChanged)
-  ));
 
   function showError(target, message, fields = {}) {
     goToStep(target);
@@ -352,7 +349,6 @@ export default function InputForm({ country, countries, countryId, onCountryChan
     if (loading) return;
     // Progress navigation can revisit answers without submitting their topic.
     // Check the raw draft again before committing; normalization supplies fallbacks.
-    const committing = section ? !needsCareFollowup : lastStep;
     if (activeSection === "household" || committing) {
       const ageErrors = {};
       for (const [field, value] of [["headAge", headAge], ["spouseAge", spouseAge]]) {
@@ -384,13 +380,9 @@ export default function InputForm({ country, countries, countryId, onCountryChan
     }
     if (!e.currentTarget.reportValidity()) return;
     setErrors({});
-    if (needsCareFollowup) {
-      goToStep("childcare");
-    } else if (!section && !lastStep) {
-      goNext();
-    } else {
-      onCalculate(data);
-    }
+    if (committing) onCalculate(data);
+    else if (section) goToStep(sections[firstPending].id);
+    else goNext();
   }
 
   const regionLabel = country.id === "uk" ? "UK nation" : country.regionLabel;
@@ -489,7 +481,10 @@ export default function InputForm({ country, countries, countryId, onCountryChan
             type="button"
             className="btn-add-child"
             aria-label="Add child"
-            onClick={() => setChildren([...children, { draftId: nextChildId.current++, age: "5", isDisabled: false }])}
+            onClick={() => {
+              requireChildcareReview();
+              setChildren([...children, { draftId: nextChildId.current++, age: "5", isDisabled: false }]);
+            }}
           >+</button>
         </div>
         {children.map((child, i) => (
@@ -696,7 +691,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
       {!section && <nav className="journey-progress" aria-label="Setup progress">
         <p>Step {stepIndex + 1} of {sections.length}</p>
         <ol>{sections.map((item, index) => <li key={item.id} aria-current={activeSection === item.id ? "step" : undefined} className={index < stepIndex ? "is-complete" : undefined}>
-          <button type="button" disabled={firstUnvisited !== -1 && index >= firstUnvisited} onClick={() => { setErrors({}); goToStep(item.id); }}>{item.label}</button>
+          <button type="button" disabled={firstPending !== -1 && index >= firstPending} onClick={() => { setErrors({}); goToStep(item.id); }}>{item.label}</button>
         </li>)}</ol>
       </nav>}
       <section className="journey-step" aria-labelledby="journey-step-title" key={activeSection}>
@@ -729,7 +724,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
         {(section ? followup : stepIndex > 0) && <button type="button" className="journey-back" onClick={() => { setErrors({}); if (section) goToStep(section); else goBack(); }}>Back</button>}
         {onCancel && <button type="button" className="journey-cancel" onClick={onCancel}>Cancel</button>}
         <button type="submit" className="btn-calc journey-next" disabled={loading}>
-          {loading ? <><span className="spinner" /> Calculating...</> : section ? needsCareFollowup ? "Continue" : "Save changes" : lastStep ? "Calculate" : "Continue"}
+          {loading ? <><span className="spinner" /> Calculating...</> : !committing ? "Continue" : section ? "Save changes" : "Calculate"}
         </button>
       </div>
       {(!section && lastStep) && <details className="sf-assumptions">
