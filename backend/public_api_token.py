@@ -58,7 +58,8 @@ client's grant in this tenant, or the token's tenant or audience is wrong. A new
 token carries the same grant, so it would be refused too until the grant
 changes, and would only use up the tenant's monthly allowance. So a token that
 Auth0 has revoked, or one issued before the client's grant was corrected, stays
-in use until it is replaced, at most 24 hours later. To drop it sooner, delete its entry from the shared store (the key is
+in use until it is replaced, at most 24 hours later. To drop it sooner, delete
+its entry from the shared store (the key is
 "public-api-token <tenant> <audience> <client ID>") and restart the instances.
 
 Requests never follow redirects: a followed redirect would send the client
