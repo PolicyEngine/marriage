@@ -29,7 +29,7 @@ from backend.household_calculation_client import (
     calculate_household,
     request_timeout,
 )
-from backend.public_api import public_api_tokens
+from backend.public_api import TOKEN_STORE_NAME, public_api_tokens
 from backend.public_api_token import (
     PublicApiSettingsError,
     PublicApiTokenError,
@@ -252,9 +252,9 @@ def calculate_on_api_v2(
 
     API v2 puts each plain value it is sent under the request's year, so the
     household comes back in the form /calculate answered for this backend's
-    year-keyed values. A 401 is logged and returned like any other refusal: a
-    new token would be refused too, so none is requested
-    (backend/public_api_token.py).
+    year-keyed values. A 401 is logged and returned like any other refusal. No
+    new token is requested: it would carry the same grant from Auth0, so API v1
+    would refuse it too until the grant changes (backend/public_api_token.py).
 
     API v2's error messages are not logged: they can quote the household's
     input values, which this backend does not log. The calculation's ID finds
@@ -270,11 +270,16 @@ def calculate_on_api_v2(
     except HouseholdCalculationRefused as error:
         if error.status_code == 401:
             LOGGER.error(
-                "%s API v1's service refused client %s. Check that the client is "
-                "on its PUBLIC_API_SERVER_CLIENT_IDS and that its tenant and "
-                "audience match; no new token is requested.",
+                "%s API v1's service refused client %s. Check that the client's "
+                "grant in Auth0 holds the internal_api:access permission, and "
+                "that its tenant and audience match. No new token is requested: "
+                "it would carry the same grant and be refused too. Once the "
+                "grant is corrected, the stored token still lacks the "
+                "permission, so clear the token store (modal dict clear %s) and "
+                "redeploy, as backend/README.md says.",
                 error,
                 tokens.settings.client_id,
+                TOKEN_STORE_NAME,
             )
             raise CalculationError(UNAVAILABLE_MESSAGE) from error
         LOGGER.error("%s", error)
