@@ -155,8 +155,12 @@ nothing to API v1's service. The 10-second token timeout applies to each
 connection and each read of the token request; the 110-second limit counts from
 the start of the UK request, so the token request's time comes out of it.
 A 401 from API v1's service is logged with the client ID and is never answered
-with a new token, which would be refused too; check that the client is on API
-v1's `PUBLIC_API_SERVER_CLIENT_IDS` and that its tenant and audience match.
+with a new token: a new token would carry the same grant from Auth0, so it
+would be refused too until the grant changes. Check that the client's grant in
+Auth0 holds the `internal_api:access` permission, and that its tenant and
+audience match. Once the grant is corrected, the stored token still lacks the
+permission until it is replaced, up to 24 hours later, so clear the token Dict
+and redeploy, as "To stop using a token before it expires" below says.
 Neither the client secret nor the token is logged.
 
 Outside Modal, without any of the five variables, as in local runs and the
