@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import backend.uk as uk_module
 import httpx
 import pytest
+from backend.public_api import TOKEN_STORE_NAME
 from backend.simulation import CalculationError
 from backend.uk import calculate_uk_household
 
@@ -612,6 +613,8 @@ def test_read_retry_waits_at_least_two_seconds(credentials, api_v2, clock, retry
 def test_refused_credential_is_reported_without_another_token(
     credentials, api_v2, caplog
 ):
+    """The log names the permission API v1 checks and says how to drop the
+    stored token once the client's grant is corrected."""
     api_v2.submission_answers = [api_v2_error_answer(401)]
 
     with caplog.at_level(logging.INFO), pytest.raises(CalculationError) as raised:
@@ -620,6 +623,9 @@ def test_refused_credential_is_reported_without_another_token(
     assert str(raised.value) == UNAVAILABLE_MESSAGE
     assert CLIENT_ID in caplog.text
     assert "401" in caplog.text
+    assert "internal_api:access" in caplog.text
+    assert f"modal dict clear {TOKEN_STORE_NAME}" in caplog.text
+    assert "redeploy" in caplog.text
     assert ACCESS_TOKEN not in caplog.text
     assert len(api_v2.submissions) == 1
 
