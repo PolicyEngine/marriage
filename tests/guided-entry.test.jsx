@@ -98,6 +98,22 @@ async function californiaWithCare() {
   return county;
 }
 
+it("keeps an embedded page's answers in its own address and sends its host page nothing", async () => {
+  const post = vi.fn();
+  const embedded = [
+    vi.spyOn(window, "self", "get").mockReturnValue({}),
+    vi.spyOn(window, "parent", "get").mockReturnValue({ postMessage: post }),
+  ];
+  try {
+    await sharedResults();
+    expect(document.querySelector(".app.is-embedded")).toBeTruthy();
+    expect(new URLSearchParams(window.location.hash.slice(1)).get("head")).toBe("15000");
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    embedded.forEach((spy) => spy.mockRestore());
+  }
+});
+
 it("keeps a new visit focused and sends no calculation while the user answers questions", () => {
   render(<MarriageApp initialCountry="us" />);
   expect(screen.getByRole("heading", { name: "What would you like to compare?" })).toBeTruthy();

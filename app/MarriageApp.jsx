@@ -296,9 +296,6 @@ export default function MarriageApp({ initialCountry = null }) {
   function updateHash(data, nextCountryId = countryId) {
     const hash = `#${encodeToHash(nextCountryId, data, isEmbedded)}`;
     window.history.replaceState(null, "", hash);
-    if (window.self !== window.top) {
-      window.parent.postMessage({ type: "hashchange", hash }, "*");
-    }
   }
 
   function requestArguments(snapshot, signal) {
