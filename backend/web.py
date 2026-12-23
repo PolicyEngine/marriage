@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from backend.number_inputs import NumberInputError
 from backend.simulation import (
     MAX_PAYLOAD_BYTES,
     MODEL_VERSION,
@@ -64,6 +65,10 @@ async def calculate(request: Request):
             params.get("include_head_start_benefits", False),
             params.get("ccdf_participation_filter", False),
             params.get("accounting_version"),
+        )
+    except NumberInputError as error:
+        return JSONResponse(
+            status_code=400, content={"status": "error", "message": str(error)}
         )
     except (ValueError, InvalidHousehold) as error:
         return JSONResponse(
