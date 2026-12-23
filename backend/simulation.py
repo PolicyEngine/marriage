@@ -16,6 +16,8 @@ from policyengine_core.parameters import Parameter
 from policyengine_core.reforms import Reform
 from policyengine_us import Simulation
 
+from backend.number_inputs import read_number_inputs
+
 MODEL_VERSION = "1.824.1"
 MIN_YEAR = 2022
 MAX_YEAR = 2035
@@ -263,6 +265,7 @@ def calculate_household(
     )
     requested = validate_household(household, system)
     result = deepcopy(household)
+    household = read_number_inputs(household, system)
     try:
         simulation = Simulation(tax_benefit_system=system, situation=household)
     except Exception as error:
