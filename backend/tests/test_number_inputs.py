@@ -4,7 +4,6 @@ import copy
 import math
 
 import pytest
-
 from backend.number_inputs import (
     NumberInputError,
     parse_number_text,
