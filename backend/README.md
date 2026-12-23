@@ -118,8 +118,8 @@ payment for an unavailable funded place preserves the family's gross expenses.
 resolve aggregate composition. `?full=true` additionally exposes documentation
 and all scalar parameters. `GET /health` returns the pinned model version.
 All requested calculations must succeed: invalid inputs return 422, or 400 when a
-number variable is given text that isn't a number; calculation errors return 500
-with the variable name. No missing results become zero.
+US number variable is given text that isn't a number; calculation errors return
+500 with the variable name. No missing results become zero.
 
 Requests support one household, at most 12 people, 512 requested outputs, one
 year from 2022 through 2035, and at most two axes of 33 points each. The JSON body
