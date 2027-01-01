@@ -405,6 +405,12 @@ export default function Heatmap({
             rx={2}
           />
 
+          {/* Use the gaps above and below the bar to clear the outer ticks. */}
+          <g fontFamily={FONT} fontSize={10} fontWeight={600} fill="#344054" dominantBaseline="central">
+            <text x={barX} y={barY - 16}>Bonus</text>
+            <text x={barX} y={barY + barH + 16}>Penalty</text>
+          </g>
+
           {/* Color bar ticks */}
           {barTicks.map(({ val, y }, i) => (
             <g key={`cbt-${i}`}>

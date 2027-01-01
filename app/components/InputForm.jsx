@@ -428,6 +428,10 @@ export default function InputForm({ country, countries, countryId, onCountryChan
         </div>
       </div>
 
+      {country.id === "us" && (
+        <p className="journey-note">Some states do not levy a personal income tax. Federal and other taxes may still apply.</p>
+      )}
+
       {country.id === "us" ? (
         <fieldset className="journey-comparison">
           <legend>Before marriage, would you live together?</legend>
