@@ -225,3 +225,80 @@ def test_http_contract_and_size_limit(household):
         client.post("/us/calculate", content=b" " * (MAX_PAYLOAD_BYTES + 1)).status_code
         == 413
     )
+
+
+@pytest.mark.parametrize(
+    "arrangement,head,partner",
+    [
+        (arrangement, head, partner)
+        for arrangement in ("married", "cohabiting")
+        for head in (False, True)
+        for partner in (False, True)
+    ]
+    + [("single", flag, None) for flag in (False, True)]
+    + [("single", None, flag) for flag in (False, True)],
+)
+def test_adult_blindness_matches_direct_model(arrangement, head, partner):
+    people = {
+        "you": {
+            "age": {"2026": 38},
+            "employment_income": {"2026": 24000},
+            "is_blind": {"2026": head},
+        },
+        "partner": {
+            "age": {"2026": 57},
+            "employment_income": {"2026": 17000},
+            "is_blind": {"2026": partner},
+        },
+    }
+    if head is None:
+        people = {"you": people["partner"]}
+    elif partner is None:
+        people.pop("partner")
+    for person in people.values():
+        person["is_disabled"] = {"2026": False}
+        person["meets_ssi_disability_criteria"] = {"2026": False}
+    shared = {"home": {"members": list(people)}}
+    situation = {
+        "people": people,
+        "families": shared,
+        "spm_units": shared,
+        "households": {
+            "home": {
+                "members": list(people),
+                "state_name": {"2026": "CA"},
+                "household_net_income": {"2026": None},
+            }
+        },
+    }
+    for unit in ("tax_unit", "marital_unit"):
+        situation[unit + "s"] = (
+            shared
+            if arrangement != "cohabiting"
+            else {
+                name: {"members": [name], unit + "_id": {"2026": index}}
+                for index, name in enumerate(people)
+            }
+        )
+
+    direct = Simulation(tax_benefit_system=get_system(), situation=deepcopy(situation))
+    flags = [flag for flag in (head, partner) if flag is not None]
+    assert direct.calculate("is_blind", "2026").tolist() == flags
+    response = calculate_household(situation, accounting_version=1)
+    series = response["accounting"]["series"]
+
+    def amount(name):
+        return float(direct.calculate(name, "2026", map_to="household")[0])
+
+    tax = amount("household_tax_before_refundable_credits")
+    benefits = amount("household_benefits") - amount("household_health_benefits")
+    resources = (
+        amount("household_market_income")
+        + benefits
+        + amount("household_refundable_tax_credits")
+        - tax
+        - amount("household_health_costs")
+    )
+    assert series["household_tax_before_refundable_credits"] == [tax]
+    assert series["household_benefits"] == [benefits]
+    assert series["financial_resources"] == [resources]

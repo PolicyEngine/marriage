@@ -125,3 +125,36 @@ describe("cohabiting comparison", () => {
     }
   });
 });
+
+it.each([[false, false], [true, false], [false, true], [true, true]])(
+  "maps blindness for head=%s and spouse=%s in scalar and grid requests",
+  async (head, spouse) => {
+    const requests = mockApi();
+    function checkAdults(request, flags) {
+      expect(Object.keys(request.people)).toHaveLength(flags.length);
+      flags.forEach((flag, index) => {
+        const person = request.people[index ? "your partner" : "you"];
+        expect(person.is_blind).toEqual({ 2026: flag });
+        expect(person.is_disabled).toEqual({ 2026: false });
+        expect(person.meets_ssi_disability_criteria).toEqual({ 2026: false });
+      });
+    }
+    for (const livingArrangement of ["cohabiting", "separate"]) {
+      const options = { livingArrangement, blindStatus: { head, spouse } };
+      await getCategorizedPrograms("us", "CA", 24000, 17000, [], {}, "2026", {}, 38, 57, {}, false, options);
+      await getHeatmapData("us", "CA", [], {}, "2026", {}, 24000, 17000, 38, 57, {}, false, options);
+      for (const grid of [false, true]) {
+        const group = requests.splice(0, livingArrangement === "cohabiting" ? 2 : 3);
+        for (const request of group) expect(Boolean(request.axes)).toBe(grid);
+        checkAdults(group[0], [head, spouse]);
+        if (livingArrangement === "cohabiting") {
+          checkAdults(group[1], [head, spouse]);
+        } else {
+          checkAdults(group[1], [head]);
+          checkAdults(group[2], [spouse]);
+        }
+      }
+      expect(requests).toHaveLength(0);
+    }
+  },
+);

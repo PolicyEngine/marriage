@@ -45,6 +45,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   );
   const [headDisabled, setHeadDisabled] = useState(iv.disabilityStatus?.head || false);
   const [spouseDisabled, setSpouseDisabled] = useState(iv.disabilityStatus?.spouse || false);
+  const [headBlind, setHeadBlind] = useState(iv.blindStatus?.head ?? false);
+  const [spouseBlind, setSpouseBlind] = useState(iv.blindStatus?.spouse ?? false);
   const [ccdfSlotAvailable, setCcdfSlotAvailable] = useState(iv.ccdfSlotAvailable !== false);
   const [childcareCounty, setChildcareCounty] = useState(iv.childcareCounty || "");
   // A new country or region cleared the county, so Childcare must ask for it again.
@@ -132,6 +134,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
   const hasPaidChildcare = country.id === "us" && children.some((child) => Number(child.childcareCost) > 0);
   const nondefaultWorkHours = country.id === "us" && (Number(childcareWorkHours.head) !== 40 || Number(childcareWorkHours.spouse) !== 40);
   const adultInputs = ["age"];
+  if (country.id === "us") adultInputs.push("blindness");
   if (country.hasDisability) adultInputs.push(country.id === "us" ? "SSI disability criteria" : "disability");
   if (country.hasPregnancy) adultInputs.push("pregnancy");
   if (country.hasESI) adultInputs.push("ESI status");
@@ -210,6 +213,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
       setRegionCode(country.defaultRegion);
       setYear(country.defaultYear);
       setLivingArrangement("cohabiting");
+      setHeadBlind(false);
+      setSpouseBlind(false);
       setCcdfSlotAvailable(true);
       if (childcareCounty) setCountyCleared(true);
       setChildcareCounty("");
@@ -280,6 +285,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
         ? normalizeChildcareChild({ ...c, age: Number(c.age) || 0 }, regionCode)
         : { age: Number(c.age) || 0, isDisabled: c.isDisabled || false }),
       disabilityStatus: { head: headDisabled, spouse: spouseDisabled },
+      ...(country.id === "us" ? { blindStatus: { head: headBlind, spouse: spouseBlind } } : {}),
       ...(country.id === "us" ? { ccdfSlotAvailable, childcareCounty, childcareWorkHours, includeHeadStart, childcareActivityEligible: regionCode === "NV" && childcareActivityEligible } : {}),
       pregnancyStatus: { head: headPregnant, spouse: spousePregnant },
       esiStatus: { head: headESI, spouse: spouseESI },
@@ -559,6 +565,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
           onCarerChange={setHeadCarer}
           disabled={headDisabled}
           onDisabledChange={setHeadDisabled}
+          blind={headBlind}
+          onBlindChange={setHeadBlind}
           pregnant={headPregnant}
           onPregnantChange={setHeadPregnant}
           hasESI={headESI}
@@ -586,6 +594,8 @@ export default function InputForm({ country, countries, countryId, onCountryChan
           onCarerChange={setSpouseCarer}
           disabled={spouseDisabled}
           onDisabledChange={setSpouseDisabled}
+          blind={spouseBlind}
+          onBlindChange={setSpouseBlind}
           pregnant={spousePregnant}
           onPregnantChange={setSpousePregnant}
           hasESI={spouseESI}
@@ -710,7 +720,7 @@ export default function InputForm({ country, countries, countryId, onCountryChan
         {activeSection === "household" && <><div className="journey-people">{adultFields}</div>{childrenFields}</>}
         {activeSection === "circumstances" && <>
           {extraAdultFields(false)}
-          {country.id === "us" && <p className="journey-note">SSI disability means meeting its medical criteria and also applies disability status to other programs. Income and resources still affect eligibility.</p>}
+          {country.id === "us" && <p className="journey-note">Select blindness separately from SSI disability. SSI disability means meeting its medical criteria and also applies disability status to other programs. Income and resources still affect eligibility.</p>}
           {country.hasESI && <p className="journey-note">Employer health insurance affects healthcare eligibility. Healthcare values are shown separately from financial resources.</p>}
         </>}
         {activeSection === "work" && <>
@@ -754,6 +764,7 @@ function ExtraAdultFields({
   pension, onPensionChange, onPensionBlur, showPension,
   carer, onCarerChange, showCarer,
   disabled, onDisabledChange, showDisability,
+  blind, onBlindChange,
   usesSSIDisability,
   pregnant, onPregnantChange, showPregnancy,
   hasESI, onESIChange, showESI,
@@ -815,6 +826,17 @@ function ExtraAdultFields({
       )}
       {showChecks && (
         <div className="sf-checks">
+          {usesSSIDisability && showDisability && (
+            <label className="sf-toggle">
+              <input
+                type="checkbox"
+                checked={blind}
+                aria-label={`${title} blind`}
+                onChange={(e) => onBlindChange(e.target.checked)}
+              />
+              Blind
+            </label>
+          )}
           {showDisability && (
             <label className="sf-toggle sf-toggle-tip">
               <input
