@@ -13,7 +13,9 @@
  * @vitest-environment jsdom
  */
 
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import Heatmap from "@/app/components/Heatmap";
 
 const MARGIN = 8;
 
@@ -77,5 +79,51 @@ describe("tooltip stays within the chart", () => {
   it("handles a short tooltip unchanged", () => {
     const p = place(250, 60, CONTAINER);
     expect(p.top).toBe(250);
+  });
+});
+
+describe("heatmap legend without hover", () => {
+  afterEach(cleanup);
+
+  it.each([
+    [false, "$"],
+    [false, "£"],
+    [true, "$"],
+    [true, "£"],
+  ])("orders labels and ticks for valentine=%s and %s", (valentine, currencySymbol) => {
+    const { container } = render(
+      <Heatmap
+        grid={[[-1000, 0], [0, 1000]]}
+        count={2}
+        headIncome={0}
+        spouseIncome={0}
+        valentine={valentine}
+        currencySymbol={currencySymbol}
+      />,
+    );
+    const bar = container.querySelector('svg rect[fill^="url("]');
+    const top = Number(bar.getAttribute("y"));
+    const height = Number(bar.getAttribute("height"));
+    const texts = [...container.querySelectorAll("svg text")];
+    function y(label) {
+      // Income axes also show zero, to the left of the color bar.
+      const text = texts.find((node) =>
+        node.textContent === label && Number(node.getAttribute("x")) >= Number(bar.getAttribute("x")),
+      );
+      expect(text, label).toBeDefined();
+      return Number(text.getAttribute("y"));
+    }
+
+    expect(y("Bonus")).toBeLessThan(top);
+    expect(y(`${currencySymbol}1k`)).toBe(top);
+    expect(y(`${currencySymbol}0`)).toBe(top + height / 2);
+    expect(y(`-${currencySymbol}1k`)).toBe(top + height);
+    expect(y("Penalty")).toBeGreaterThan(top + height);
+  });
+
+  it("shows only the no-change message for an all-zero grid", () => {
+    const { container } = render(<Heatmap grid={[[0, 0], [0, 0]]} count={2} />);
+    expect(container.textContent).toBe("No changes in net change at these income levels.");
+    expect(container.querySelector("svg")).toBeNull();
   });
 });
