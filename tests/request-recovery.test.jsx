@@ -160,3 +160,27 @@ it("cancels the active request when the app unmounts", () => {
   unmount();
   expect(signal.aborted).toBe(true);
 });
+
+it.each([[true, false], [false, true], [true, true], [false, false]])(
+  "restores blindness (head=%s, spouse=%s) for the summary, calculation and grid",
+  async (head, spouse) => {
+    if (head || spouse) {
+      submitted.blindStatus = { head, spouse };
+      const { unmount } = render(<MarriageApp initialCountry="us" />);
+      fireEvent.click(screen.getByRole("button", { name: "Submit inputs" }));
+      await screen.findByText("Heatmap ready");
+      unmount();
+      vi.clearAllMocks();
+    } else {
+      window.history.replaceState(null, "", "/#state=CA&head=20000&spouse=15000");
+    }
+    render(<MarriageApp initialCountry="us" />);
+    await screen.findByText("Heatmap ready");
+    for (const request of [getCategorizedPrograms, getHeatmapData]) {
+      expect(request.mock.calls[0][12].blindStatus).toEqual({ head, spouse });
+    }
+    const summary = screen.getByRole("region", { name: "Your household" }).textContent;
+    expect(summary.includes("You: blind")).toBe(head);
+    expect(summary.includes("Partner: blind")).toBe(spouse);
+  },
+);

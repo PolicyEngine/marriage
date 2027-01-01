@@ -44,6 +44,8 @@ export function encodeToHash(countryId, formData, isEmbedded) {
   p.set("year", formData.year || country.defaultYear);
   if (countryId === "us") {
     p.set("living", formData.livingArrangement || "cohabiting");
+    if (formData.blindStatus?.head) p.set("hb", "1");
+    if (formData.blindStatus?.spouse) p.set("sb", "1");
     if (formData.ccdfSlotAvailable === false) p.set("ccdf_slot", "0");
     if (formData.childcareCounty) p.set("county", formData.childcareCounty);
     if (formData.childcareWorkHours?.head != null && formData.childcareWorkHours.head !== 40) p.set("hwh", formData.childcareWorkHours.head);
@@ -127,6 +129,7 @@ export function decodeFromHash() {
         spouse: p.get("sd") === "1",
       },
       ...(countryId === "us" ? {
+        blindStatus: { head: p.get("hb") === "1", spouse: p.get("sb") === "1" },
         ccdfSlotAvailable: p.get("ccdf_slot") !== "0",
         childcareCounty: p.get("county") || "",
         childcareWorkHours: { head: Number(p.get("hwh") ?? 40), spouse: Number(p.get("swh") ?? 40) },
@@ -307,6 +310,7 @@ export default function MarriageApp({ initialCountry = null }) {
     const extras = {
       signal,
       livingArrangement: data.livingArrangement || "cohabiting",
+      blindStatus: data.blindStatus || { head: false, spouse: false },
       rent: data.rent || 0,
       tenureType: data.tenureType || "OWNED_OUTRIGHT",
       brma: data.brma || DEFAULT_BRMA,

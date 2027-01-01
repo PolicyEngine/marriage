@@ -129,3 +129,19 @@ describe("current runtime childcare regressions", () => {
     expect(r.aggregates.childcareCostDeducted).toBeCloseTo(13000, 1);
   }, 60000);
 });
+
+it("defaults adult blindness to false independently of SSI and leaves children unchanged", () => {
+  const build = blindStatus => createSituation("us", "CA", 24000, { head: true }, 17000,
+    [{ age: 5 }], "2027", {}, 38, 57, {}, false, { blindStatus }).people;
+  const original = build();
+  const changed = build({ spouse: true });
+  for (const [name, disabled] of [["you", true], ["your partner", false]]) {
+    expect(original[name].is_blind).toEqual({ 2027: false });
+    expect(changed[name].is_blind).toEqual({ 2027: !disabled });
+    for (const person of [original[name], changed[name]]) {
+      expect(person.is_disabled).toEqual({ 2027: disabled });
+      expect(person.meets_ssi_disability_criteria).toEqual({ 2027: disabled });
+    }
+  }
+  expect(changed.child_1).not.toHaveProperty("is_blind");
+});

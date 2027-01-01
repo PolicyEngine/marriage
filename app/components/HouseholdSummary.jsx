@@ -12,6 +12,7 @@ export default function HouseholdSummary({ country, data, onEdit }) {
   const circumstances = [];
   for (const [key, name] of [["head", "You"], ["spouse", "Partner"]]) {
     if (data.disabilityStatus?.[key]) circumstances.push(`${name}: ${country.id === "us" ? "SSI disability" : "disabled"}`);
+    if (country.id === "us" && data.blindStatus?.[key]) circumstances.push(`${name}: blind`);
     if (data.pregnancyStatus?.[key] && country.hasPregnancy) circumstances.push(`${name}: pregnant`);
     if (data.esiStatus?.[key] && country.hasESI) circumstances.push(`${name}: employer health insurance`);
     if (data.carerStatus?.[key] && country.hasCarer) circumstances.push(`${name}: carer`);

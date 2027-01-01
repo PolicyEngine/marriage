@@ -509,3 +509,30 @@ describe("focused household journey", () => {
     expect(formProps.onCalculate).not.toHaveBeenCalled();
   });
 });
+
+it("edits and restores US adult blindness independently of SSI disability", () => {
+  const form = props({ section: "circumstances", initialValues: { children: [{ age: 7 }] } });
+  const { unmount } = render(<InputForm {...form} />);
+  const check = name => screen.getByRole("checkbox", { name });
+  expect(screen.getAllByRole("checkbox", { name: /blind/i })).toHaveLength(2);
+  fireEvent.click(check("Your partner blind"));
+  fireEvent.click(check("You meets SSI disability criteria"));
+  save();
+  const saved = form.onCalculate.mock.calls[0][0];
+  expect(saved.blindStatus).toEqual({ head: false, spouse: true });
+  expect(saved.disabilityStatus).toEqual({ head: true, spouse: false });
+  unmount();
+  render(<InputForm {...form} initialValues={saved} />);
+  expect(check("Your partner blind").checked).toBe(true);
+  expect(check("You blind").checked).toBe(false);
+  fireEvent.click(check("You blind"));
+  save();
+  expect(form.onCalculate.mock.calls[1][0]).toMatchObject({
+    blindStatus: { head: true, spouse: true }, disabilityStatus: saved.disabilityStatus,
+  });
+});
+
+it("omits blindness in the UK health and care step", () => {
+  render(<InputForm {...props({ country: COUNTRIES.uk, countryId: "uk", section: "circumstances" })} />);
+  expect(screen.queryByRole("checkbox", { name: /blind/i })).toBeNull();
+});
