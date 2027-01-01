@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import InputForm from "../app/components/InputForm.jsx";
@@ -507,5 +508,26 @@ describe("focused household journey", () => {
     expect(focus).toHaveBeenCalledWith({ preventScroll: false });
     expect(document.activeElement).toBe(alert);
     expect(formProps.onCalculate).not.toHaveBeenCalled();
+  });
+});
+
+describe("state income tax note", () => {
+  const note = /Some states do not levy a personal income tax\./;
+
+  it("shows one visible note for Texas in 2026 and after changing states", async () => {
+    render(<InputForm {...props({ initialValues: { regionCode: "TX", year: "2026" } })} />);
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveTextContent("Texas");
+    expect(screen.getByRole("combobox", { name: "Year" })).toHaveTextContent("2026");
+    expect(screen.getByText(note)).toBeVisible();
+
+    await choose("State", "California");
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveTextContent("California");
+    expect(screen.getByText(note)).toBeVisible();
+  });
+
+  it("omits the note from the UK comparison step", () => {
+    render(<InputForm {...props({ country: COUNTRIES.uk, countryId: "uk" })} />);
+    expect(screen.getByRole("combobox", { name: "UK nation" })).toBeVisible();
+    expect(screen.queryByText(note)).toBeNull();
   });
 });
